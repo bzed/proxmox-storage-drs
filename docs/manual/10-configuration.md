@@ -1222,6 +1222,11 @@ Integer `> 0`, default `5000`.
 
 Iteration budget for the heuristic's local-search descent phase. Higher can
 find a better local optimum on a large group at the cost of run time.
+
+One iteration applies one change: a move of one disk, a swap of two disks, or a
+move of all disks of one VM. On a group with more than about 100 movable disks,
+the heuristic tries swaps only when no other change improves the plan. A swap
+check on such a group costs much more time than the other two checks.
 (`IMPLEMENTATION_PLAN.md` section 5.5.)
 
 ## `execution` — how (and whether) moves actually happen

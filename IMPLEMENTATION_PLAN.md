@@ -2187,6 +2187,17 @@ now binds CBC to the exhaustively-enumerated optimum alone.
 Swaps matter and must not be omitted: when both storages are near their capacity limit, no single
 move is feasible, and only an exchange of two disks can improve the balance.
 
+**As built: large groups score swaps last.** Swaps are `O(n²)` candidates against `O(n·|S|)` for
+the other two families, and every candidate is a full objective evaluation. On a real 545-disk
+group one descend step scored 128,710 swaps, 5,995 single moves and 1,983 VM relocations at about
+1.5 ms each: 209 s per step. Above `EAGER_SWAP_PAIR_LIMIT` (5,000 pairs, about 100 movable
+disks) a step therefore scores single moves and VM relocations first, and swaps only when neither
+improves. Swaps are still tried in exactly the situation this section keeps them for, and descend
+still stops only where no family improves; the price is that a step may take a single move where a
+swap would have been better, so a different local optimum is possible. Below the limit every step
+scores all three families together, which §14's example needs: with swaps scored last it ends at
+four moves instead of the proven three.
+
 The heuristic must use the **same** feasibility and objective functions as the MILP path so the two
 backends are directly comparable; make them shared pure functions.
 
