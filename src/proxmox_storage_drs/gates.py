@@ -67,6 +67,9 @@ class GateDecision:
     capacity_fraction: float | None = None
     # The large VM that opened the group through the split gate (section 6), None otherwise.
     split_vmid: int | None = None
+    # Storages short today that no plan clears (sorted ids). ``evaluate_group_gates`` never
+    # sets it: ``cli._plan_group`` does, after the solve, when it withdraws the reserve override.
+    unfixable_reserve_storages: tuple[str, ...] = ()
 
 
 def _l1_drift(load_now: Mapping[str, float], load_last: Mapping[str, float]) -> tuple[float, float]:
@@ -174,6 +177,7 @@ def evaluate_group_gates(
     last_load: Mapping[str, float] | None,
     objective: ObjectiveConfig | None = None,
     cooldown_storages: frozenset[str] = frozenset(),
+    ignore_reserve: bool = False,
 ) -> GateDecision:
     """Section 6, applied in the order it lists: reserve override, then
     the capacity gate, then the split gate, then drift, then imbalance. Any gate that decides
@@ -194,9 +198,15 @@ def evaluate_group_gates(
     unconditionally is exactly correct for any caller that has no
     ``state.json`` to read yet (nothing in this codebase does, as of this
     module).
+
+    ``ignore_reserve=True`` skips the reserve override and runs every other gate as usual
+    (they still read ``reserve_statuses``). The reserve override exists for a shortfall that a
+    plan can clear. A caller cannot know that before the solve, so ``cli._plan_group`` opens the
+    group on the override, solves, and calls this function again with the flag set when the
+    plan clears no storage. See IMPLEMENTATION_PLAN.md section 6.
     """
     violated = sorted(sid for sid, status in reserve_statuses.items() if status.violated)
-    if violated:
+    if violated and not ignore_reserve:
         return GateDecision(
             act=True,
             reason=(

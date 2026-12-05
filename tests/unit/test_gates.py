@@ -122,6 +122,41 @@ def test_reserve_violation_names_every_violating_storage_sorted() -> None:
     assert "san-a, san-b" in decision.reason
 
 
+def test_ignore_reserve_skips_the_reserve_override() -> None:
+    group_load = GroupLoad(
+        group_name="g",
+        idle=False,
+        average_utilization=1.0,
+        disks=(),
+        storages=(StorageLoad("san-a", 1.0, 1.0), StorageLoad("san-b", 1.0, 1.0)),
+    )
+    statuses = {"san-a": violated_reserve(), "san-b": ok_reserve()}
+
+    default = evaluate_group_gates(group_load, statuses, NO_CAPACITY_GROUP, GATES, last_load=None)
+    ignored = evaluate_group_gates(
+        group_load, statuses, NO_CAPACITY_GROUP, GATES, last_load=None, ignore_reserve=True
+    )
+
+    assert default.act is True
+    assert default.reserve_override is True
+    assert ignored.act is False
+    assert ignored.reserve_override is False
+    assert ignored.unfixable_reserve_storages == ()
+
+
+def test_ignore_reserve_still_lets_the_imbalance_gate_open() -> None:
+    group_load = section_14_2_group_load()
+    statuses = {s.storage_id: violated_reserve() for s in group_load.storages}
+
+    decision = evaluate_group_gates(
+        group_load, statuses, NO_CAPACITY_GROUP, GATES, last_load=None, ignore_reserve=True
+    )
+
+    assert decision.act is True
+    assert decision.reserve_override is False
+    assert decision.imbalance_fraction is not None
+
+
 # --------------------------------------------------------------------- imbalance gate
 
 
