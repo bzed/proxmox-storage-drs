@@ -25,7 +25,7 @@ footprint sum lives in :func:`vm_footprints_bytes` and nowhere else.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Mapping, Sequence
 
 from proxmox_storage_drs.topology import Disk, Storage, disk_size_on
 
@@ -360,3 +360,68 @@ def split_excess_bytes(
     on it."""
     peak = split_peak_footprints_bytes(storages, disks, caps, storage_of=storage_of)
     return {vmid: max(0, peak[vmid] - cap) for vmid, cap in caps.items()}
+
+
+def cleared_storage_ids(
+    storages: Iterable[Storage], disks: Iterable[Disk], *, storage_of: StorageOf
+) -> frozenset[str]:
+    """Ids of the storages a plan *clears*: short today, and at ``r_s = 0`` under ``storage_of``.
+
+    "Today" is the current placement (``Disk.current_storage``); ``storage_of`` is the plan's
+    executed endpoint. A storage whose shortfall only shrinks is not cleared. A plan that
+    clears no storage repairs nothing that an operator can see, because a shortfall that
+    stays above zero keeps the group breached on every later run. See
+    IMPLEMENTATION_PLAN.md section 7.3. ``disks`` is materialized once."""
+    disks = list(disks)
+    return frozenset(
+        s.id
+        for s in storages
+        if compute_reserve_status(s, disks).shortfall_bytes > 0
+        and compute_reserve_status(s, disks, storage_of=storage_of).shortfall_bytes == 0
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class DiskFitsNowhere:
+    """A disk that no storage can hold together with its own reserve.
+
+    All sizes are bytes. ``size_bytes`` is the disk's size on ``best_storage_id``;
+    ``needed_bytes`` is what that storage needs to hold the disk alone; ``best_capacity_bytes``
+    is the capacity of that storage. See IMPLEMENTATION_PLAN.md section 5.3.1."""
+
+    disk_key: str
+    vmid: int
+    size_bytes: int
+    needed_bytes: int
+    best_storage_id: str
+    best_capacity_bytes: int
+
+
+def disks_fitting_nowhere(
+    storages: Sequence[Storage], disks: Iterable[Disk]
+) -> tuple[DiskFitsNowhere, ...]:
+    """Disks whose own size plus their own reserve exceed the capacity of every storage.
+
+    For a disk ``d`` of size ``z`` on storage ``s`` the need is
+    ``z + max(round(f_s * z), soft_s) + foreign_s``: the same requirement as
+    :func:`compute_reserve_status`, with the disk as the only managed disk. The VM footprint
+    ``Z_s`` on a storage is at least its largest disk, so this is a lower bound on what the
+    storage needs. When it exceeds the capacity on every storage, no placement gives the
+    group ``r_s = 0`` where the disk sits. Pinned disks are included, because they cause
+    permanent shortfalls too. Sorted by ``disk_key``. See IMPLEMENTATION_PLAN.md section 5.3.1.
+
+    ``best_storage_id`` is the storage with the smallest overshoot (lowest id on a tie).
+    Not handled: other disks of the same VM, which only make the real need larger."""
+    found: list[DiskFitsNowhere] = []
+    for d in disks:
+        best: tuple[int, str, int, int, int] | None = None
+        for s in storages:
+            z = disk_size_on(d, s)
+            need = z + max(round(s.reserve_factor * z), s.free_space_soft_bytes)
+            need += s.foreign_used_bytes
+            candidate = (need - s.capacity_bytes, s.id, z, need, s.capacity_bytes)
+            if best is None or candidate[:2] < best[:2]:
+                best = candidate
+        if best is not None and best[0] > 0:
+            found.append(DiskFitsNowhere(d.key, d.vmid, best[2], best[3], best[1], best[4]))
+    return tuple(sorted(found, key=lambda f: f.disk_key))

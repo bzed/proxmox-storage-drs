@@ -636,7 +636,10 @@ requirement is in violation exactly like a snapshot-reserve breach. The
 engine migrates disks off it until the requirement is met. If the engine
 cannot meet it, the engine reports the residual shortfall as unfixable.
 The report is `plan`'s `⚠ unfixable shortfall` line, with the amount and
-the pinned disks in the way. The tool does not guarantee the requirement
+the pinned disks in the way. The tool plans no moves for a shortfall that no
+plan can clear. A plan is a repair only when it brings at least one short
+storage to zero shortfall. Only a repair opens the group past the drift and
+imbalance gates, and only a repair is exempt from the payback test. The tool does not guarantee the requirement
 is *achievable*. It only guarantees that it is pursued unconditionally.
 
 ### `free_space.hard`

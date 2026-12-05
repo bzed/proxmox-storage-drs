@@ -20,7 +20,8 @@
               "imbalance_fraction": null,
               "reason": "capacity spread 112.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
               "reserve_override": false,
-              "split_vmid": null
+              "split_vmid": null,
+              "unfixable_reserve_storages": []
             },
             "load_error": null,
             "moves": [
@@ -155,7 +156,8 @@
               "imbalance_fraction": null,
               "reason": "capacity spread 112.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
               "reserve_override": false,
-              "split_vmid": null
+              "split_vmid": null,
+              "unfixable_reserve_storages": []
             },
             "load_error": null,
             "moves": [

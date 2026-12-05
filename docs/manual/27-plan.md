@@ -42,7 +42,7 @@ Group fc-tier1 → ACT: reserve violated on san-a; acting now regardless of the 
   after: san-a=3.00  san-b=1.70  san-c=2.70
   spread: 255.4% → 52.7%
   payback: benefit 2.26e+08 load·s vs cost 2.62e+04 load·s → ratio 8.64e+03 (need 10) ✓
-  overridden: this plan repairs a reserve/free-space shortfall (2.50 TiB → 0 B), exempt from the economic test (section 7.3)
+  overridden: this plan repairs a reserve/free-space shortfall by clearing san-a (2.50 TiB → 0 B), exempt from the economic test (section 7.3)
 ```
 
 The payback numbers assume the weights and settings of the section 14
@@ -144,7 +144,7 @@ the *pinned* disks sitting on those storages -- the ones you can unpin
 lock) to give the next run something to move:
 
 ```
-Group tier2 → ACT: reserve violated on slow-a, slow-b; acting now regardless of the normal drift/imbalance thresholds -- a capacity shortfall is never delayed by them
+Group tier2 → ACT: reserve short on slow-a, slow-b (231.05 GiB), but this run's plan clears none of it -- not moving disks for it; capacity spread 40.0% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance
   solver: cbc (optimal)
   ⚠ unfixable shortfall: 231.05 GiB still short of the snapshot reserve / free-space requirement after this plan (slow-a 138.00 GiB, slow-b 93.05 GiB) -- no assignment of the movable disks can close it
     pinned on the short storages (unpin to let the next run move them):
@@ -152,8 +152,31 @@ Group tier2 → ACT: reserve violated on slow-a, slow-b; acting now regardless o
       db02(337307):scsi0 on slow-b -- snapshots present (2)
 ```
 
-A group whose gate forced `ACT` because of a shortfall and that then moves
-nothing is not being ignored. This line is the answer to "why not". Under
+Some shortfalls no plan can clear. One example is a disk that needs more room
+than any storage has: its own size plus its own reserve. A 6.84 TiB disk with
+`reserve_factor` 2.25 needs 22.23 TiB on one storage. If each storage holds
+20 TiB, the storage with that disk stays short for ever. The tool does not move
+disks for such a shortfall. The gate line says so, names the disk, and the
+group prints no moves unless another gate (imbalance, capacity, split) opens it.
+A plan from another gate must pass the `payback:` test like any balance plan:
+
+```
+Group tier2 → NO ACTION: reserve short on slow-a (7.44 TiB), but this run's plan clears none of it -- not moving disks for it; 17891:scsi1 needs 22.22 TiB on one storage, the best one holds 20.00 TiB; imbalance 3.1% is below gates.imbalance_threshold (20.0%)
+```
+
+When the group still has a plan, the unfixable line adds one line for each disk
+that fits nowhere:
+
+```
+    17891(17891):scsi1: needs 22.23 TiB on one storage (6.84 TiB + its reserve), the best storage (slow-a) holds 20.00 TiB -- lower reserve_factor/free_space for this group or shrink the disk
+```
+
+Lower `reserve_factor` or `free_space` for the group, or shrink or split the
+disk. `--json` shows the same disks as `unfixable_shortfall.disks_fitting_nowhere`
+and the short storages as `gate.unfixable_reserve_storages`.
+
+A group whose gate said `ACT` and that then moves nothing is not being
+ignored. This line is the answer to "why not". Under
 `solver: cbc (optimal)` it is a proof. CBC first minimizes the total
 shortfall on its own, before anything else. So no placement of the movable
 disks does better. Under `solver: heuristic` the line says it is not
@@ -264,8 +287,9 @@ Either, both, or neither can apply to the same plan. `plan` names exactly
 which happened. It does not print one generic "does not pass the payback
 test" line for both.
 
-**A plan that leaves the group with less reserve/free-space shortfall
-than it found always passes this test.** This holds regardless of the
+**A plan that clears a short storage always passes this test.** A storage is
+cleared when it is short today and ends the plan with no shortfall. The plan
+must also leave the group with less shortfall in total than it found. This holds regardless of the
 ratio shown. The example above also passes on merit (8 640 ≥ 10). A
 plan whose *only* move fixes a snapshot-reserve or `free_space.soft`
 violation with zero balance benefit is accepted too. That is a real,
@@ -275,8 +299,10 @@ exemption is `--json`'s `payback.repair_exempt`. It is decided on the
 plan's *outcome*, not on any one move's own flag. The test compares the
 executed endpoint's `Σ r_s` to the current assignment's
 (`payback.reserve_shortfall_bytes_before`/`_after`): the endpoint must be
-strictly lower. A plan that moves a disk off a violating storage but
-leaves the group no less short in total is **not** exempt. Section 13's
+strictly lower. At least one short storage must also end at zero. A plan that
+moves a disk off a violating storage but leaves the group no less short in
+total is **not** exempt. A plan that only trims a shortfall that no plan can
+clear is **not** exempt either. Section 13's
 "the reserve is never traded against balance" applies here exactly as it
 does to the gates. An operator does not get to decline a capacity
 emergency fix because it scores poorly against

@@ -17,7 +17,9 @@ import pytest
 
 from proxmox_storage_drs.reserve import (
     BYTES_PER_MIB,
+    cleared_storage_ids,
     compute_reserve_status,
+    disks_fitting_nowhere,
     largest_disk_bytes,
     largest_footprint,
     largest_footprint_bytes,
@@ -437,3 +439,67 @@ def test_transient_two_disks_of_one_vm_landing_together_raise_its_footprint_by_b
     assert transient_charge_ok(
         capacity_bytes=7 * TIB, charges=[(1, 2 * TIB), (2, 2 * TIB)], **kwargs
     )
+
+
+# ------------------------------------------------- cleared storages, fits nowhere
+
+
+def test_cleared_storage_ids_reports_only_storages_brought_to_zero() -> None:
+    """a and b are short today; the assignment clears a and only reduces b."""
+    a = make_storage("a", 10, 1.0)
+    b = make_storage("b", 10, 1.0)
+    c = make_storage("c", 100, 1.0)
+    disks = [
+        make_disk("1:scsi0", 4, "a"),
+        make_disk("2:scsi0", 4, "a"),
+        make_disk("3:scsi0", 4, "b"),
+        make_disk("4:scsi0", 4, "b"),
+        make_disk("5:scsi0", 4, "b"),
+    ]
+    assert compute_reserve_status(a, disks).violated
+    assert compute_reserve_status(b, disks).violated
+    target = {"1:scsi0": "a", "2:scsi0": "c", "3:scsi0": "b", "4:scsi0": "b", "5:scsi0": "c"}
+    assert cleared_storage_ids([a, b, c], disks, storage_of=lambda d: target[d.key]) == frozenset(
+        {"a"}
+    )
+
+
+def test_cleared_storage_ids_ignores_storages_not_short_today() -> None:
+    a = make_storage("a", 100, 1.0)
+    b = make_storage("b", 100, 1.0)
+    disks = [make_disk("1:scsi0", 1, "a")]
+    assert cleared_storage_ids([a, b], disks, storage_of=lambda d: "b") == frozenset()
+
+
+def test_disks_fitting_nowhere_finds_a_disk_larger_than_any_storage_with_its_reserve() -> None:
+    soft = 4 * TIB
+    storages = [
+        dataclasses.replace(make_storage(s, 20, 2.25), free_space_soft_bytes=soft)
+        for s in ("s1", "s2")
+    ]
+    big = make_disk("17891:scsi1", 6.84, "s1")
+    disks = [big, make_disk("17891:scsi0", 1, "s1"), make_disk("5:scsi0", 1, "s2")]
+    result = disks_fitting_nowhere(storages, disks)
+    assert [r.disk_key for r in result] == ["17891:scsi1"]
+    r = result[0]
+    assert r.vmid == 17891
+    assert r.size_bytes == big.size_bytes
+    assert r.needed_bytes == big.size_bytes + round(2.25 * big.size_bytes)
+    assert r.best_capacity_bytes == 20 * TIB
+    assert r.best_storage_id == "s1"
+
+
+@pytest.mark.parametrize(
+    ("soft_tib", "foreign_tib", "nowhere"),
+    [(0, 0, False), (8, 0, True), (0, 5, True)],
+)
+def test_disks_fitting_nowhere_counts_soft_and_foreign_usage(
+    soft_tib: int, foreign_tib: int, nowhere: bool
+) -> None:
+    st = dataclasses.replace(
+        make_storage("s", 10, 1.0),
+        free_space_soft_bytes=soft_tib * TIB,
+        foreign_used_bytes=foreign_tib * TIB,
+    )
+    found = disks_fitting_nowhere([st], [make_disk("1:scsi0", 3, "s")])
+    assert bool(found) is nowhere

@@ -43,7 +43,7 @@ from proxmox_storage_drs.payback import (
     executed_assignment,
     repair_markers,
 )
-from proxmox_storage_drs.reserve import total_shortfall_bytes
+from proxmox_storage_drs.reserve import cleared_storage_ids, total_shortfall_bytes
 from proxmox_storage_drs.schedule import order_moves
 from proxmox_storage_drs.topology import Disk, Group, Storage
 
@@ -331,7 +331,14 @@ def test_end_to_end_repair_is_exempt_from_the_economic_test() -> None:
     assert final_shortfall == 0
 
     payback_result = evaluate_plan_payback(
-        move_costs, benefit, MIGRATION.payback_ratio, current_shortfall, final_shortfall
+        move_costs,
+        benefit,
+        MIGRATION.payback_ratio,
+        current_shortfall,
+        final_shortfall,
+        cleared_storage_ids=cleared_storage_ids(
+            group.storages, group.disks, storage_of=_storage_of(executed_final)
+        ),
     )
     assert payback_result.ratio < 0  # would fail on economics alone
     assert not (benefit >= MIGRATION.payback_ratio * total_cost)  # sanity: economics really do fail

@@ -263,6 +263,7 @@ def test_end_to_end_payback_accepts_on_merit_not_as_a_repair() -> None:
         MIGRATION.payback_ratio,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert result.ratio == pytest.approx(2506.26, abs=0.01)
     assert result.accepted

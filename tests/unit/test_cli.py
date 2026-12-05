@@ -1171,13 +1171,17 @@ def test_plan_human_output_acts_via_reserve_override_and_shows_the_one_possible_
 ) -> None:
     """san-a violates (C5); its only movable disk is 101:scsi0 (102:scsi0
     is pinned, `locked: backup`) -- moving it away is the only possible
-    plan, and (with san-b's extra headroom) it fully resolves the
-    violation."""
+    plan, and (with san-b's extra headroom) it would resolve the violation. But san-a's
+    saferemove wipe is slower than the hard duration rule allows, so the executed plan clears
+    nothing: the reserve override is withdrawn and the capacity gate opens the group."""
     _patch_plan_deps(monkeypatch, _repairable_sample_topology(), _sample_group_load())
     path = write_config(tmp_path)
     assert cli.main(["-c", str(path), "plan"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve violated on san-a" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "web01(101):scsi0" in out
     assert "san-a → san-b" in out
     assert "102:scsi0" not in out  # pinned -- never proposed as a move
@@ -1193,7 +1197,10 @@ def test_plan_json_output(
     payload = json.loads(capsys.readouterr().out)
     group_payload = payload["groups"][0]
     assert group_payload["gate"]["act"] is True
-    assert group_payload["gate"]["reserve_override"] is True
+    # The only move is held back by the hard duration rule, so the plan clears no storage and
+    # the reserve override is withdrawn (section 6); the capacity gate opens the group instead.
+    assert group_payload["gate"]["reserve_override"] is False
+    assert group_payload["gate"]["unfixable_reserve_storages"] == ["san-a"]
     # REVIEW.md AA-05: plan --json's gate object claims "identical shape to
     # show-load's" in docs/manual/27-plan.md, but was missing
     # capacity_fraction -- show-load's own gate object has always carried it.
@@ -1598,7 +1605,10 @@ def test_plan_reports_a_deadlock_when_even_the_best_target_still_violates(
     assert cli.main(["-c", str(path), "--json", "plan"]) == 0
     payload = json.loads(capsys.readouterr().out)
     group_payload = payload["groups"][0]
-    assert group_payload["gate"]["reserve_override"] is True  # still tries -- san-a violates
+    # No plan clears san-a (the move deadlocks), so the override is withdrawn; the capacity
+    # gate still opens the group and the scheduler reports the deadlock.
+    assert group_payload["gate"]["reserve_override"] is False
+    assert group_payload["gate"]["unfixable_reserve_storages"] == ["san-a"]
     assert group_payload["moves"] == []  # but nothing could actually be scheduled
     assert group_payload["deadlocked"] == ["101:scsi0"]
     assert group_payload["deadlock_message"] is not None
@@ -1633,7 +1643,10 @@ def test_plan_reports_an_unfixable_shortfall_and_the_pins_that_block_it(
     path = write_config(tmp_path, solver={"backend": backend})
     assert cli.main(["-c", str(path), "plan"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve violated on san-a" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "⚠ unfixable shortfall: 3.00 TiB still short" in out
     assert "(san-a 3.00 TiB)" in out
     assert "web01(101):scsi0 on san-a -- pending config change (unapplied)" in out
@@ -3168,7 +3181,10 @@ def test_explain_handler_human_output(
     path = write_config(tmp_path)
     assert cli.main(["-c", str(path), "explain"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve violated on san-a" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "web01(101):scsi0" in out
     assert "san-a → san-b" in out
     assert "pinned (not movable this run):" in out
@@ -5000,3 +5016,187 @@ def test_snapshot_pin_warning_survives_a_load_failure_with_null_load(
     assert len(totals) == 1
     assert totals[0].pinned_load is None  # type: ignore[attr-defined]
     assert totals[0].pinned_bytes == 4 * (1 << 40)  # type: ignore[attr-defined]
+
+
+# ------------------------------------------- a shortfall no plan can clear (section 7.3)
+
+_TIB = 1 << 40
+
+
+def _unfixable_storage(storage_id: str, *, saferemove: bool = False) -> Storage:
+    return Storage(
+        id=storage_id,
+        capability_weight=1.0,
+        reserve_factor=2.25,
+        capacity_bytes=20 * _TIB,
+        used_bytes=0,
+        foreign_used_bytes=0,
+        saferemove=saferemove,
+        saferemove_throughput_bytes_per_sec=None,
+        free_space_soft_bytes=0,
+        free_space_hard_bytes=0,
+        storage_type="dir",
+        allowed_formats=frozenset({"raw", "qcow2"}),
+    )
+
+
+def _unfixable_disk(key: str, size_tib: float, storage: str) -> Disk:
+    vmid, device = key.split(":")
+    return Disk(
+        key=key,
+        vmid=int(vmid),
+        device=device,
+        vm_name=f"vm{vmid}",
+        node="pve01",
+        size_bytes=round(size_tib * _TIB),
+        current_storage=storage,
+        format="raw",
+        pinned_reason=None,
+    )
+
+
+def _unfixable_group_load(loads: dict[str, float], storage_loads: dict[str, float]) -> GroupLoad:
+    return GroupLoad(
+        group_name="fc-tier1",
+        idle=False,
+        average_utilization=sum(storage_loads.values()) / len(storage_loads),
+        disks=tuple(DiskLoad(disk_key=k, load=v, flagged_reason=None) for k, v in loads.items()),
+        storages=tuple(
+            StorageLoad(storage_id=sid, load=v, utilization=v) for sid, v in storage_loads.items()
+        ),
+    )
+
+
+def _bundle_c4_like_topology() -> Topology:
+    """Two 20 TiB storages, reserve factor 2.25. VM 17891 holds a 6.84 TiB disk that needs
+    6.84 + 2.25 * 6.84 = 22.23 TiB on one storage: it fits nowhere, so its storage is short for
+    ever. A 0.2 TiB disk of the same VM can move, which trims the shortfall but clears nothing."""
+    disks = (
+        _unfixable_disk("17891:scsi1", 6.84, "san-a"),
+        _unfixable_disk("17891:scsi0", 0.2, "san-a"),
+        _unfixable_disk("5:scsi0", 1.0, "san-b"),
+    )
+    group = Group(
+        name="fc-tier1",
+        storages=(_unfixable_storage("san-a"), _unfixable_storage("san-b")),
+        disks=disks,
+    )
+    return Topology(groups=(group,), warnings=())
+
+
+_BALANCED_LOAD = _unfixable_group_load(
+    {"17891:scsi1": 0.5, "17891:scsi0": 0.0, "5:scsi0": 0.5}, {"san-a": 0.5, "san-b": 0.5}
+)
+_NO_CAPACITY_GATE = {"gates": {"capacity_spread_threshold": None}}
+
+
+def test_plan_does_not_move_disks_for_a_shortfall_no_plan_can_clear(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plan_deps(monkeypatch, _bundle_c4_like_topology(), _BALANCED_LOAD)
+    path = write_config(tmp_path, **_NO_CAPACITY_GATE)
+    assert cli.main(["-c", str(path), "--json", "plan"]) == 0
+    group_payload = json.loads(capsys.readouterr().out)["groups"][0]
+    gate = group_payload["gate"]
+    assert gate["act"] is False
+    assert gate["reserve_override"] is False
+    assert gate["unfixable_reserve_storages"] == ["san-a"]
+    assert "this run's plan clears none of it" in gate["reason"]
+    assert "17891:scsi1" in gate["reason"]
+    assert group_payload["moves"] == []
+
+    assert cli.main(["-c", str(path), "plan"]) == 0
+    out = capsys.readouterr().out
+    assert "Group fc-tier1 → NO ACTION: reserve short on san-a" in out
+
+
+def test_plan_still_repairs_a_shortfall_it_can_clear(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    topology = _repairable_sample_topology()
+    group = topology.groups[0]
+    no_wipe = tuple(
+        dataclasses.replace(s, saferemove=False, saferemove_throughput_bytes_per_sec=None)
+        for s in group.storages
+    )
+    topology = Topology(
+        groups=(dataclasses.replace(group, storages=no_wipe),), warnings=topology.warnings
+    )
+    _patch_plan_deps(monkeypatch, topology, _sample_group_load())
+    path = write_config(tmp_path, objective={"delta_capacity_spread": 0.0})
+    assert cli.main(["-c", str(path), "--json", "plan"]) == 0
+    group_payload = json.loads(capsys.readouterr().out)["groups"][0]
+    assert group_payload["gate"]["reserve_override"] is True
+    assert group_payload["gate"]["unfixable_reserve_storages"] == []
+    assert group_payload["payback"]["repair_exempt"] is True
+    assert group_payload["moves"]
+
+
+def test_plan_clearing_one_storage_stays_exempt_while_another_is_unfixable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """san-a is short and one move clears it; san-b holds a disk that fits nowhere."""
+    disks = (
+        _unfixable_disk("10:scsi0", 4.0, "san-a"),
+        _unfixable_disk("10:scsi1", 4.0, "san-a"),
+        _unfixable_disk("20:scsi0", 6.84, "san-b"),
+        _unfixable_disk("30:scsi0", 0.5, "san-c"),
+    )
+    group = Group(
+        name="fc-tier1",
+        storages=tuple(_unfixable_storage(sid) for sid in ("san-a", "san-b", "san-c")),
+        disks=disks,
+    )
+    load = _unfixable_group_load(
+        {"10:scsi0": 0.5, "10:scsi1": 0.5, "20:scsi0": 0.5, "30:scsi0": 0.0},
+        {"san-a": 1.0, "san-b": 0.5, "san-c": 0.0},
+    )
+    _patch_plan_deps(monkeypatch, Topology(groups=(group,), warnings=()), load)
+    path = write_config(tmp_path, **_NO_CAPACITY_GATE)
+    assert cli.main(["-c", str(path), "--json", "plan"]) == 0
+    group_payload = json.loads(capsys.readouterr().out)["groups"][0]
+    assert group_payload["gate"]["act"] is True
+    assert group_payload["gate"]["reserve_override"] is True
+    assert group_payload["payback"]["repair_exempt"] is True
+    assert group_payload["moves"]
+    nowhere = group_payload["unfixable_shortfall"]["disks_fitting_nowhere"]
+    assert [d["disk_key"] for d in nowhere] == ["20:scsi0"]
+
+
+def test_unfixable_shortfall_with_imbalance_is_judged_by_payback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    imbalanced = _unfixable_group_load(
+        {"17891:scsi1": 5.0, "17891:scsi0": 0.0, "5:scsi0": 0.1}, {"san-a": 5.0, "san-b": 0.1}
+    )
+    _patch_plan_deps(monkeypatch, _bundle_c4_like_topology(), imbalanced)
+    path = write_config(tmp_path, **_NO_CAPACITY_GATE)
+    assert cli.main(["-c", str(path), "--json", "plan"]) == 0
+    group_payload = json.loads(capsys.readouterr().out)["groups"][0]
+    assert group_payload["gate"]["act"] is True
+    assert group_payload["gate"]["reserve_override"] is False
+    assert group_payload["gate"]["unfixable_reserve_storages"] == ["san-a"]
+    assert group_payload["payback"]["repair_exempt"] is False
+
+
+def test_status_shortfall_still_reported_when_not_moving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from proxmox_storage_drs.reserve import total_shortfall_bytes
+
+    topology = _bundle_c4_like_topology()
+    group = topology.groups[0]
+    _patch_plan_deps(monkeypatch, topology, _BALANCED_LOAD)
+    resolved = _resolved_config(tmp_path, **_NO_CAPACITY_GATE)
+    group_plan = cli._plan_group(
+        group,
+        resolved,
+        None,  # type: ignore[arg-type]
+        {},
+        empty_state(),
+        datetime(2026, 12, 5, tzinfo=timezone.utc),
+    )
+    assert group_plan.decision is not None and group_plan.decision.act is False
+    expected = total_shortfall_bytes(group.storages, group.disks)
+    assert expected > 0
+    assert group_plan.shortfall_bytes == expected

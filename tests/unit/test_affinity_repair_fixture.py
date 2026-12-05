@@ -229,6 +229,7 @@ def test_end_to_end_plan_accepts_payback_at_zero_cost() -> None:
         MIGRATION.payback_ratio,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert payback_result.total_cost_load_seconds == 0.0
     assert payback_result.ratio == float("inf")

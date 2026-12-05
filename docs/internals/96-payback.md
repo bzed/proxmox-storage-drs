@@ -180,14 +180,24 @@ rule as absolute for the drift/imbalance gates.
 `evaluate_plan_payback()` applies the identical rule. The function applies it
 as an **outcome** trigger, not a per-move flag.
 
-The function takes two extra parameters: `current_shortfall_bytes` and
-`final_shortfall_bytes`. Both are `Σ r_s` (`reserve.total_shortfall_bytes()`).
-The first measures the group's current assignment. The second measures the
-plan's *executed* endpoint.
+The function takes three extra parameters: `current_shortfall_bytes`,
+`final_shortfall_bytes` and the keyword-only `cleared_storage_ids`. The first
+two are `Σ r_s` (`reserve.total_shortfall_bytes()`). The first measures the
+group's current assignment. The second measures the plan's *executed* endpoint.
+The third is the set of storages that are short today and end the executed plan
+at `r_s = 0` (`reserve.cleared_storage_ids()`).
 
-When `repair_exempt = final_shortfall_bytes < current_shortfall_bytes` is true,
-the plan always passes the aggregate ratio test. The computed `ratio` does not
-matter.
+When `repair_exempt = bool(cleared_storage_ids) and final_shortfall_bytes <
+current_shortfall_bytes` is true, the plan always passes the aggregate ratio
+test. The computed `ratio` does not matter.
+
+A plan that only *trims* a shortfall is not a repair. Some shortfalls no plan
+can clear. Example from a real bundle: a 6.84 TiB disk with a reserve factor of
+2.25 needs 22.23 TiB on one storage, and each storage holds 20 TiB. A move of
+200 GiB lowered `Σ r_s` from 7.44 TiB to 6.81 TiB and cleared nothing. The old
+rule then exempted a plan of 60 moves with a payback ratio of -58 (need 10).
+The new rule needs a cleared storage, so that plan fails the economic test.
+`PaybackResult.cleared_storage_ids` lists the cleared storages (sorted).
 
 The hard per-move `max_single_move_duration` rule is not exempted this way.
 Section 7.3 lists it as applying "regardless of the aggregate test". The rule
@@ -200,14 +210,15 @@ scheduling signal, "this move's source was violating when scheduled first".
 Payback never reads it anymore.
 
 The old flag fired whenever *any* move's source was violating at scheduling
-time. That condition is provably a superset of the outcome trigger. `Σ r_s`
+time. That condition is provably a superset of the outcome trigger, and the
+cleared-storage condition narrows the trigger further. `Σ r_s`
 can only fall if some storage's `used`/`Z_s` falls. That needs a disk to leave
 a storage that was therefore violating when the disk left. Every
 outcome-exempt plan was already flag-exempt, never the reverse. A plan that
 moves a disk off a violating storage but leaves the group no less short is
 flag-exempt but not outcome-exempt.
 
-The two extra parameters are computed once, in `cli.py`'s `_plan_group()`.
+The extra parameters are computed once, in `cli.py`'s `_plan_group()`.
 That is the function's sole production caller. The function computes them from
 objects it already has in hand. `current_shortfall_bytes` is
 `reserve.total_shortfall_bytes()` over the current assignment (`group.disks`'

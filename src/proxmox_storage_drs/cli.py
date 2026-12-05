@@ -101,8 +101,11 @@ from proxmox_storage_drs.payback import (
 from proxmox_storage_drs.pve import PveClient
 from proxmox_storage_drs.pve import build_client as build_pve_client
 from proxmox_storage_drs.reserve import (
+    DiskFitsNowhere,
     ReserveStatus,
+    cleared_storage_ids,
     compute_reserve_status,
+    disks_fitting_nowhere,
     largest_disk_bytes,
     total_shortfall_bytes,
 )
@@ -1235,7 +1238,8 @@ def _render_plan_payback_lines(
     ]
     if payback_result.repair_exempt:
         lines.append(
-            "  overridden: this plan repairs a reserve/free-space shortfall "
+            "  overridden: this plan repairs a reserve/free-space shortfall by clearing "
+            f"{', '.join(payback_result.cleared_storage_ids)} "
             f"({format_bytes(payback_result.reserve_shortfall_bytes_before)} → "
             f"{format_bytes(payback_result.reserve_shortfall_bytes_after)}), "
             "exempt from the economic test (section 7.3)"
@@ -1281,6 +1285,8 @@ class _UnfixableShortfall:
     by_storage: dict[str, int]
     proven: bool
     pinned_blockers: tuple[Disk, ...]
+    # Disks that no storage can hold together with their own reserve (reserve.py).
+    disks_fitting_nowhere: tuple[DiskFitsNowhere, ...] = ()
 
     @property
     def total_bytes(self) -> int:
@@ -1300,6 +1306,17 @@ class _UnfixableShortfall:
             "pinned_blockers": [
                 {"disk_key": d.key, "storage": d.current_storage, "reason": d.pinned_reason}
                 for d in self.pinned_blockers
+            ],
+            "disks_fitting_nowhere": [
+                {
+                    "disk_key": d.disk_key,
+                    "vmid": d.vmid,
+                    "size_bytes": d.size_bytes,
+                    "needed_bytes": d.needed_bytes,
+                    "best_storage": d.best_storage_id,
+                    "best_capacity_bytes": d.best_capacity_bytes,
+                }
+                for d in self.disks_fitting_nowhere
             ],
         }
 
@@ -1322,6 +1339,7 @@ def _unfixable_shortfall(
         and solve_outcome.backend == "cbc"
         and solve_outcome.status == "optimal",
         pinned_blockers=tuple(d for d in _pinned_disks(group) if d.current_storage in by_storage),
+        disks_fitting_nowhere=disks_fitting_nowhere(group.storages, group.disks),
     )
 
 
@@ -1343,6 +1361,14 @@ def _render_unfixable_shortfall_lines(
         f"  ⚠ unfixable shortfall: {format_bytes(shortfall.total_bytes)} still short of the "
         f"snapshot reserve / free-space requirement after this plan ({per_storage}) -- {verdict}"
     ]
+    for nowhere in shortfall.disks_fitting_nowhere:
+        disk_id = format_disk_id(nowhere.disk_key, _vm_name_for(vm_name_by_key, nowhere.disk_key))
+        lines.append(
+            f"    {disk_id}: needs {format_bytes(nowhere.needed_bytes)} on one storage "
+            f"({format_bytes(nowhere.size_bytes)} + its reserve), the best storage "
+            f"({nowhere.best_storage_id}) holds {format_bytes(nowhere.best_capacity_bytes)} "
+            "-- lower reserve_factor/free_space for this group or shrink the disk"
+        )
     if shortfall.pinned_blockers:
         lines.append("    pinned on the short storages (unpin to let the next run move them):")
         for disk in shortfall.pinned_blockers:
@@ -1686,6 +1712,7 @@ def _render_group_plan_json(
             "imbalance_fraction": decision.imbalance_fraction,
             "capacity_fraction": decision.capacity_fraction,
             "split_vmid": decision.split_vmid,
+            "unfixable_reserve_storages": list(decision.unfixable_reserve_storages),
         }
     before_spread = after_spread = None
     if group_load is not None:
@@ -2777,6 +2804,7 @@ def _log_gate_decision(group: Group, decision: GateDecision, gates: GatesConfig)
             "imbalance_fraction": decision.imbalance_fraction,
             "capacity_fraction": decision.capacity_fraction,
             "split_vmid": decision.split_vmid,
+            "unfixable_reserve_storages": list(decision.unfixable_reserve_storages),
             "drift_threshold": gates.drift_threshold,
             "imbalance_threshold": gates.imbalance_threshold,
             "capacity_spread_threshold": gates.capacity_spread_threshold,
@@ -2851,6 +2879,7 @@ def _log_payback_verdict(group: Group, payback: PaybackResult, required_ratio: f
             "required_ratio": required_ratio,
             "rejected_moves": list(payback.rejected_moves),
             "repair_exempt": payback.repair_exempt,
+            "cleared_storages": list(payback.cleared_storage_ids),
             "reserve_shortfall_bytes_before": payback.reserve_shortfall_bytes_before,
             "reserve_shortfall_bytes_after": payback.reserve_shortfall_bytes_after,
         },
@@ -2904,16 +2933,22 @@ def _plan_group(
             state, group.name, resolved.config.gates.cooldown_per_storage_seconds, now
         )
     )
-    decision = evaluate_group_gates(
+    gate_args = (
         group_load,
         reserve_statuses,
         group,
         resolved.config.gates,
+    )
+    decision = evaluate_group_gates(
+        *gate_args,
         last_load=last_loads_by_group.get(group.name),
         objective=resolved.config.objective,
         cooldown_storages=cooldown_storages,
     )
-    _log_gate_decision(group, decision, resolved.config.gates)
+    # The reserve override is only a provisional verdict: whether a plan can clear the shortfall
+    # is known after the solve (below), which may withdraw it. Log the final decision once.
+    if not decision.reserve_override:
+        _log_gate_decision(group, decision, resolved.config.gates)
     if not decision.act:
         return _GroupPlan(
             group_load=group_load,
@@ -2988,12 +3023,56 @@ def _plan_group(
         group.disks,
         storage_of=lambda d: executed_final_assignment.get(d.key, d.current_storage),
     )
+    cleared = cleared_storage_ids(
+        group.storages,
+        group.disks,
+        storage_of=lambda d: executed_final_assignment.get(d.key, d.current_storage),
+    )
+    if decision.reserve_override and not cleared:
+        # Section 6 (as changed with section 7.3's cleared-storage rule): a shortfall that no
+        # plan clears is permanent. It must not open the group or exempt a plan from payback,
+        # so withdraw the override and let the other gates decide, reusing this solve.
+        short = sorted(sid for sid, status in reserve_statuses.items() if status.violated)
+        reason = (
+            f"reserve short on {', '.join(short)} ({format_bytes(current_shortfall_bytes)}), "
+            "but this run's plan clears none of it -- not moving disks for it"
+        )
+        nowhere = disks_fitting_nowhere(group.storages, group.disks)
+        if nowhere:
+            reason += "; " + "; ".join(
+                f"{d.disk_key} needs {format_bytes(d.needed_bytes)} on one storage, "
+                f"the best one holds {format_bytes(d.best_capacity_bytes)}"
+                for d in nowhere
+            )
+        fallback = evaluate_group_gates(
+            *gate_args,
+            last_load=last_loads_by_group.get(group.name),
+            objective=resolved.config.objective,
+            cooldown_storages=cooldown_storages,
+            ignore_reserve=True,
+        )
+        decision = dataclasses.replace(
+            fallback,
+            reason=f"{reason}; {fallback.reason}",
+            unfixable_reserve_storages=tuple(short),
+        )
+        _log_gate_decision(group, decision, resolved.config.gates)
+        if not decision.act:
+            return _GroupPlan(
+                group_load=group_load,
+                decision=decision,
+                shortfall_bytes=current_shortfall_bytes,
+                forecast=forecast,
+            )
+    elif decision.reserve_override:
+        _log_gate_decision(group, decision, resolved.config.gates)
     payback_result = evaluate_plan_payback(
         move_costs,
         benefit,
         resolved.config.migration.payback_ratio,
         current_shortfall_bytes,
         final_shortfall_bytes,
+        cleared_storage_ids=cleared,
     )
     _log_plan_selected(group, solve_outcome, schedule_result, final_breakdown, group_load)
     _log_payback_verdict(group, payback_result, resolved.config.migration.payback_ratio)
