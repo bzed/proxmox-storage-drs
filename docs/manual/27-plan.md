@@ -144,7 +144,7 @@ the *pinned* disks sitting on those storages -- the ones you can unpin
 lock) to give the next run something to move:
 
 ```
-Group tier2 → ACT: reserve short on slow-a, slow-b (231.05 GiB), but no plan clears it -- not moving disks for it; capacity spread 40.0% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance
+Group tier2 → ACT: reserve short on slow-a, slow-b (231.05 GiB), but this run's plan clears none of it -- not moving disks for it; capacity spread 40.0% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance
   solver: cbc (optimal)
   ⚠ unfixable shortfall: 231.05 GiB still short of the snapshot reserve / free-space requirement after this plan (slow-a 138.00 GiB, slow-b 93.05 GiB) -- no assignment of the movable disks can close it
     pinned on the short storages (unpin to let the next run move them):
@@ -161,7 +161,7 @@ group prints no moves unless another gate (imbalance, capacity, split) opens it.
 A plan from another gate must pass the `payback:` test like any balance plan:
 
 ```
-Group tier2 → NO ACTION: reserve short on slow-a (7.44 TiB), but no plan clears it -- not moving disks for it; 17891:scsi1 needs 22.23 TiB on one storage, the best one holds 20.00 TiB; imbalance 3.1% is below gates.imbalance_threshold (20.0%)
+Group tier2 → NO ACTION: reserve short on slow-a (7.44 TiB), but this run's plan clears none of it -- not moving disks for it; 17891:scsi1 needs 22.22 TiB on one storage, the best one holds 20.00 TiB; imbalance 3.1% is below gates.imbalance_threshold (20.0%)
 ```
 
 When the group still has a plan, the unfixable line adds one line for each disk

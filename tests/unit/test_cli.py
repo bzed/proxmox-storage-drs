@@ -1178,7 +1178,10 @@ def test_plan_human_output_acts_via_reserve_override_and_shows_the_one_possible_
     path = write_config(tmp_path)
     assert cli.main(["-c", str(path), "plan"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), but no plan clears it" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "web01(101):scsi0" in out
     assert "san-a → san-b" in out
     assert "102:scsi0" not in out  # pinned -- never proposed as a move
@@ -1640,7 +1643,10 @@ def test_plan_reports_an_unfixable_shortfall_and_the_pins_that_block_it(
     path = write_config(tmp_path, solver={"backend": backend})
     assert cli.main(["-c", str(path), "plan"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), but no plan clears it" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "⚠ unfixable shortfall: 3.00 TiB still short" in out
     assert "(san-a 3.00 TiB)" in out
     assert "web01(101):scsi0 on san-a -- pending config change (unapplied)" in out
@@ -3175,7 +3181,10 @@ def test_explain_handler_human_output(
     path = write_config(tmp_path)
     assert cli.main(["-c", str(path), "explain"]) == 0
     out = capsys.readouterr().out
-    assert "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), but no plan clears it" in out
+    assert (
+        "Group fc-tier1 → ACT: reserve short on san-a (3.00 TiB), "
+        "but this run's plan clears none of it" in out
+    )
     assert "web01(101):scsi0" in out
     assert "san-a → san-b" in out
     assert "pinned (not movable this run):" in out
@@ -5092,7 +5101,7 @@ def test_plan_does_not_move_disks_for_a_shortfall_no_plan_can_clear(
     assert gate["act"] is False
     assert gate["reserve_override"] is False
     assert gate["unfixable_reserve_storages"] == ["san-a"]
-    assert "no plan clears it" in gate["reason"]
+    assert "this run's plan clears none of it" in gate["reason"]
     assert "17891:scsi1" in gate["reason"]
     assert group_payload["moves"] == []
 

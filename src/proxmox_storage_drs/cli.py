@@ -3035,7 +3035,7 @@ def _plan_group(
         short = sorted(sid for sid, status in reserve_statuses.items() if status.violated)
         reason = (
             f"reserve short on {', '.join(short)} ({format_bytes(current_shortfall_bytes)}), "
-            "but no plan clears it -- not moving disks for it"
+            "but this run's plan clears none of it -- not moving disks for it"
         )
         nowhere = disks_fitting_nowhere(group.storages, group.disks)
         if nowhere:

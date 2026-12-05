@@ -2278,7 +2278,7 @@ endpoint clears no storage (a storage short today ends at `r_s = 0`; §5.3.1, §
 builder withdraws the override: it evaluates the gates again with the reserve override switched off
 (`evaluate_group_gates(..., ignore_reserve=True)`), reuses the same solve, and records the storages
 concerned in the gate's `unfixable_reserve_storages`. A group that no other gate opens gets "no
-action", and the gate line starts `reserve short on … but no plan clears it -- not moving disks for
+action", and the gate line starts `reserve short on … but this run's plan clears none of it -- not moving disks for
 it`. A group that another gate opens (imbalance, capacity, split) is planned, but its plan gets no
 payback exemption. `show-load`'s gate preview does not solve and keeps the provisional verdict.
 

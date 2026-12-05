@@ -18,7 +18,7 @@
               "capacity_fraction": 1.6516026957660481,
               "drift_fraction": null,
               "imbalance_fraction": null,
-              "reason": "reserve short on stor-5c5a9627 (1.86 TiB), but no plan clears it -- not moving disks for it; capacity spread 165.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
+              "reason": "reserve short on stor-5c5a9627 (1.86 TiB), but this run's plan clears none of it -- not moving disks for it; capacity spread 165.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
               "reserve_override": false,
               "split_vmid": null,
               "unfixable_reserve_storages": [
@@ -424,7 +424,7 @@
               "capacity_fraction": 1.6516026957660481,
               "drift_fraction": null,
               "imbalance_fraction": null,
-              "reason": "reserve short on stor-5c5a9627 (1.86 TiB), but no plan clears it -- not moving disks for it; capacity spread 165.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
+              "reason": "reserve short on stor-5c5a9627 (1.86 TiB), but this run's plan clears none of it -- not moving disks for it; capacity spread 165.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance",
               "reserve_override": false,
               "split_vmid": null,
               "unfixable_reserve_storages": [

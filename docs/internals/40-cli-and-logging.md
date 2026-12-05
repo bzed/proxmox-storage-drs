@@ -233,7 +233,7 @@ short).
 A shortfall that no plan can clear does not force a group to `ACT` any more.
 `_plan_group()` withdraws the reserve override after the solve when the plan
 clears no storage (see `docs/internals/80-gates.md`). The gate line then says
-`reserve short on ... but no plan clears it`.
+`reserve short on ... but this run's plan clears none of it`.
 
 Before this report existed, a shortfall that nothing could relieve could force
 a group to `ACT`. The group then printed its gate line, a `solver:` line and
