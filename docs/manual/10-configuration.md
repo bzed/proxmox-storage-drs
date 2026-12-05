@@ -1195,10 +1195,18 @@ it should.
 
 Duration, default `60`.
 
-Wall-clock budget for a MILP solve attempt. If the solver has a feasible plan when the limit ends, the tool uses that plan
+Wall-clock budget for each of the three CBC solve steps. One group can thus
+take up to three times this value. If the solver has a feasible plan when the limit ends, the tool uses that plan
 and reports it as `feasible`, which means not proven optimal. The tool falls back
 to the heuristic only when the solver finds no feasible plan in time. It never
 emits a partial assignment.
+
+CBC first finds the smallest possible reserve shortfall. It then finds a plan
+with that shortfall and few moves. The last step starts from that plan. Thus
+CBC has a feasible plan within seconds, also on groups with hundreds of disks.
+A higher limit rarely gives a better plan. On a real group of 545 disks, the
+plans at 60 s, 120 s and 180 s were the same. Increase the limit only when the
+log shows `feasible` results that change from run to run.
 
 ### `solver.mip_gap`
 
@@ -1214,6 +1222,11 @@ Integer `> 0`, default `5000`.
 
 Iteration budget for the heuristic's local-search descent phase. Higher can
 find a better local optimum on a large group at the cost of run time.
+
+One iteration applies one change: a move of one disk, a swap of two disks, or a
+move of all disks of one VM. On a group with more than about 100 movable disks,
+the heuristic tries swaps only when no other change improves the plan. A swap
+check on such a group costs much more time than the other two checks.
 (`IMPLEMENTATION_PLAN.md` section 5.5.)
 
 ## `execution` — how (and whether) moves actually happen

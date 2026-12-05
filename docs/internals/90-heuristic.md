@@ -129,6 +129,33 @@ helpers that the flake8 complexity limit forced out. They let all three candidat
 families share one loop "keep whichever trial scores lowest" instead of three
 copies of it.
 
+## Large groups try swaps last
+
+The number of swap candidates grows with the square of the number of movable
+disks. The other two families grow linearly. On a real group with 545 movable
+disks, one descent step had 128,710 swap candidates, 5,995 single moves and 1,983
+whole-VM relocations. Each candidate is a full `evaluate_assignment()` call of
+about 1.5 ms on that group. One step thus took about 209 s, and a run can take up
+to `heuristic_iterations` steps.
+
+`_descend_candidate_tiers()` therefore has two modes:
+
+- **Eager.** When a group has at most `EAGER_SWAP_PAIR_LIMIT` (5,000) swap pairs,
+  about 100 movable disks, each step scores all three families together. The step
+  applies the best candidate of any kind. Section 14's worked example needs this
+  mode to reach its proven optimum of three moves. With swaps tried last, the
+  descent ends at four moves.
+- **Lazy.** Above the limit, a step first scores the single moves and the whole-VM
+  relocations. It scores the swaps only when none of those improves the objective.
+
+The lazy mode keeps the reason for swaps intact. A swap is necessary when no
+single move improves the objective, and that is exactly when the lazy mode scores
+the swaps. The descent also still stops only when no candidate of any family
+improves the objective. The lazy mode can end at a different local optimum than
+the eager mode, because each step can take a single move where the eager mode
+would have taken a better swap. `test_lazy_swaps_*` force the limit to 0 and check
+both properties.
+
 ## The storage cooldown excludes a destination, never a source
 
 Section 6 says: "a storage involved in a migration within `cooldown_per_storage`

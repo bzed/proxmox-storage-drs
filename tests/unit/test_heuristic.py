@@ -693,6 +693,41 @@ def test_descend_uses_a_swap_when_no_single_move_is_feasible() -> None:
     assert result.assignment["203:scsi0"] != result.assignment["204:scsi0"]
 
 
+def test_lazy_swaps_still_find_the_swap_when_no_single_move_is_feasible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A large group tries swaps only when nothing cheaper improves -- which
+    is exactly the case section 5.5 keeps swaps for, so the swap is still
+    found. The limit is forced to 0 to put this 4-disk group on that path."""
+    from proxmox_storage_drs import heuristic
+
+    monkeypatch.setattr(heuristic, "EAGER_SWAP_PAIR_LIMIT", 0)
+    test_descend_uses_a_swap_when_no_single_move_is_feasible()
+
+
+@pytest.mark.parametrize(("limit", "swaps_scored"), [(5_000, True), (0, False)])
+def test_lazy_swaps_skip_the_swap_tier_while_a_single_move_improves(
+    monkeypatch: pytest.MonkeyPatch, limit: int, swaps_scored: bool
+) -> None:
+    """Section 14's group has one improving single move in its first step.
+    Under the eager limit the step scores swaps as well; past the limit it
+    applies the single move without generating a single swap candidate."""
+    from proxmox_storage_drs import heuristic
+
+    monkeypatch.setattr(heuristic, "EAGER_SWAP_PAIR_LIMIT", limit)
+    real_swaps = heuristic._swap_trials
+    generated: list[int] = []
+
+    def counting_swaps(*args: object, **kwargs: object) -> object:
+        for trial in real_swaps(*args, **kwargs):  # type: ignore[arg-type]
+            generated.append(1)
+            yield trial
+
+    monkeypatch.setattr(heuristic, "_swap_trials", counting_swaps)
+    run_heuristic(section_14_group(), section_14_loads(), DEFAULT_OBJECTIVE, heuristic_iterations=1)
+    assert bool(generated) is swaps_scored
+
+
 def test_descend_relocates_a_whole_multi_disk_vm_neither_single_moves_nor_swaps_can_reach() -> None:
     """Confirmed live against a real, heavily-imbalanced production
     cluster (REVIEW.md-style finding, found by dogfooding rather than

@@ -2123,6 +2123,31 @@ large and negative, so the configured gap silently became a far larger absolute 
 found on a committed corpus bundle: a 2 % gap stopped at 0.389 against an optimum of 0.300). Carry the
 constant on a variable fixed to 1 instead.
 
+**Stage 1b finds the fewest moves, and stage 2 starts from its answer.** After stage 1 (now "1a")
+proves `min Σ r_s`, the same model is solved once more as stage 1b: `Σ_s r_s ≤ min Σ r_s` becomes a
+constraint and the objective is the move count `Σ_d (1 − x_{d,σ₀(d)})`, warm-started from 1a's
+answer at `solver.mip_gap` and `time_limit_seconds`. Stage 1b proves nothing and needs to prove
+nothing; it only produces a near-current placement with the minimum shortfall. Stage 2 receives that
+placement as its first incumbent (CBC's MIP start, `warmStart=True`). It satisfies stage 2's bound
+by construction, so stage 2 always has a feasible plan to improve on. If stage 1b finds nothing,
+stage 2 starts from 1a's placement instead. As built, found on a real 545-disk group with full
+storages: stage 2, started cold, found no integer solution in 60 s or in 180 s, and the run fell
+back to the heuristic. Warm-started from 1a's own placement (492 moves) it was poor; from 1b's (0.6
+s) it holds a 4-move incumbent within seconds. Folding the move count into stage 1 as a tie-break
+weighted below `Σ r_s` is not an alternative: it sped the big group up (21 s to 2 s) but stopped CBC
+from *proving* stage 1 on a 168-variable corpus group within 60 s, and the proof is what §9.5's
+"no assignment can close it" rests on. A longer `time_limit_seconds` did not help stage 2 either:
+CBC's lower bound stayed at its root value (incumbent 39.1 against a bound of 14.4 after 120 s), so
+the extra time buys no better plan and no proof. A CBC solve now takes up to three
+`time_limit_seconds` (1a, 1b, 2); on the 545-disk group it took 82 s.
+
+**Status comes from PuLP's `sol_status`, not `LpStatus`.** PuLP reports "stopped at the time limit
+holding an incumbent" as `LpStatus` `Optimal`, the same string as a proof. `sol_status` separates
+them (`1` proven, `2` integer feasible). The result is `optimal` only when stages 1a and 2 have
+`sol_status = 1` (1b is never a proof); otherwise it is `feasible`. A separate `reserve_proven` flag records stage 1
+alone: a proven stage 1 makes "no assignment closes this shortfall" a theorem (§9.5) whatever stage
+2's status is, because stage 2 never trades the stage 1 minimum.
+
 Assert after solving that the unscaled objective recomputed in floating point from the returned
 assignment — `heuristic.evaluate_assignment()`, the one objective implementation every backend
 reports through — agrees with what the solve was told it achieved; a cheap guard against a modeling
@@ -2161,6 +2186,17 @@ now binds CBC to the exhaustively-enumerated optimum alone.
 
 Swaps matter and must not be omitted: when both storages are near their capacity limit, no single
 move is feasible, and only an exchange of two disks can improve the balance.
+
+**As built: large groups score swaps last.** Swaps are `O(n²)` candidates against `O(n·|S|)` for
+the other two families, and every candidate is a full objective evaluation. On a real 545-disk
+group one descend step scored 128,710 swaps, 5,995 single moves and 1,983 VM relocations at about
+1.5 ms each: 209 s per step. Above `EAGER_SWAP_PAIR_LIMIT` (5,000 pairs, about 100 movable
+disks) a step therefore scores single moves and VM relocations first, and swaps only when neither
+improves. Swaps are still tried in exactly the situation this section keeps them for, and descend
+still stops only where no family improves; the price is that a step may take a single move where a
+swap would have been better, so a different local optimum is possible. Below the limit every step
+scores all three families together, which §14's example needs: with swaps scored last it ends at
+four moves instead of the proven three.
 
 The heuristic must use the **same** feasibility and objective functions as the MILP path so the two
 backends are directly comparable; make them shared pure functions.
@@ -3093,8 +3129,10 @@ the disk`. The need counts the disk at its size on that storage, its own reserve
 When no plan can clear the shortfall (§6), the gate line itself says so and names these disks, and
 the group prints no moves unless another gate opened it.
 
-"No assignment … can close it" is claimed only for a CBC solve with status `optimal`, where stage 1
-of the lexicographic solve makes it a theorem; the heuristic's line says it is not proven. `--json`
+"No assignment … can close it" is claimed only for a CBC solve whose stage 1 proved its minimum
+(`reserve_proven`, §5.5), where the lexicographic solve makes it a theorem even when stage 2 stopped
+at the time limit; a CBC solve whose stage 1 hit the time limit says "not proven: CBC stopped at
+its time limit", and the heuristic's line says "not proven: CBC did not solve". `--json`
 carries the same fact as `groups[].unfixable_shortfall`: `null`, or `total_bytes`, `by_storage`,
 `proven`, `pinned_blockers` (`disk_key`, `storage`, `reason`) and `disks_fitting_nowhere`
 (`disk_key`, `vmid`, `size_bytes`, `needed_bytes`, `best_storage`, `best_capacity_bytes`). The

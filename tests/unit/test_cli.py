@@ -1678,9 +1678,15 @@ def test_unfixable_shortfall_is_proven_only_for_an_optimal_cbc_solve() -> None:
     assert violated.reserve_statuses["san-a"].violated
     breakdown = dataclasses.replace(violated, reserve_statuses={})  # nothing short
 
-    def outcome(backend: str, status: str | None) -> cli._SolveOutcome:
+    def outcome(
+        backend: str, status: str | None, reserve_proven: bool | None = None
+    ) -> cli._SolveOutcome:
         return cli._SolveOutcome(
-            assignment={}, initial_breakdown=violated, backend=backend, status=status
+            assignment={},
+            initial_breakdown=violated,
+            backend=backend,
+            status=status,
+            reserve_proven=status == "optimal" if reserve_proven is None else reserve_proven,
         )
 
     def proven(solve_outcome: cli._SolveOutcome | None) -> bool:
@@ -1690,6 +1696,8 @@ def test_unfixable_shortfall_is_proven_only_for_an_optimal_cbc_solve() -> None:
 
     assert proven(outcome("cbc", "optimal")) is True
     assert proven(outcome("cbc", "feasible")) is False
+    # Stage 1 proved its minimum, stage 2 only hit the time limit: still a theorem.
+    assert proven(outcome("cbc", "feasible", reserve_proven=True)) is True
     assert proven(outcome("heuristic", None)) is False
     assert proven(None) is False
     assert cli._unfixable_shortfall(group, breakdown, outcome("cbc", "optimal")) is None
@@ -1697,6 +1705,11 @@ def test_unfixable_shortfall_is_proven_only_for_an_optimal_cbc_solve() -> None:
         cli._unfixable_shortfall(group, violated, outcome("heuristic", None)), {}
     )
     assert "not proven: CBC did not solve" in lines[0]
+    lines = cli._render_unfixable_shortfall_lines(
+        cli._unfixable_shortfall(group, violated, outcome("cbc", "feasible")), {}
+    )
+    assert "not proven: CBC stopped at its time limit" in lines[0]
+    assert "heuristic" not in lines[0]
     assert cli._render_unfixable_shortfall_lines(None, {}) == []
 
 
@@ -3862,7 +3875,8 @@ def test_solve_group_uses_the_milp_result_when_available(
         breakdown=breakdown,
         initial_breakdown=breakdown,
         backend="cbc",
-        status="optimal",
+        status="feasible",
+        reserve_proven=True,
     )
     calls: list[str] = []
 
@@ -3890,7 +3904,7 @@ def test_solve_group_uses_the_milp_result_when_available(
 
     assert calls == ["cbc"]
     assert outcome.backend == "cbc"
-    assert outcome.status == "optimal"
+    assert (outcome.status, outcome.reserve_proven) == ("feasible", True)
     assert outcome.assignment == {"101:scsi0": "san-b"}
 
 
@@ -4784,6 +4798,15 @@ def test_the_heuristic_never_claims_its_empty_plan_is_best() -> None:
     assert "scores best" not in lines[0]
 
 
+def test_a_time_limited_cbc_solve_never_claims_its_empty_plan_is_best() -> None:
+    lines = cli._render_plan_no_moves_lines(
+        _gate(imbalance_fraction=0.5), _no_move_schedule(), None, None, _outcome("cbc", "feasible")
+    )
+    assert "CBC found nothing better" in lines[0]
+    assert "not proven: CBC stopped at its time limit" in lines[0]
+    assert "scores best" not in lines[0]
+
+
 def test_no_moves_line_stays_silent_when_something_else_already_explains_it() -> None:
     from proxmox_storage_drs.gates import GateDecision
 
@@ -4791,7 +4814,7 @@ def test_no_moves_line_stays_silent_when_something_else_already_explains_it() ->
     deadlocked = _no_move_schedule(deadlocked=("101:scsi0",))
     assert cli._render_plan_no_moves_lines(_gate(), deadlocked, None, None, cbc) == []
     unfixable = cli._UnfixableShortfall(
-        by_storage={"san-a": 1 << 20}, proven=True, pinned_blockers=()
+        by_storage={"san-a": 1 << 20}, proven=True, backend="cbc", pinned_blockers=()
     )
     assert cli._render_plan_no_moves_lines(_gate(), _no_move_schedule(), unfixable, None, cbc) == []
     idle = GateDecision(

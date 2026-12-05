@@ -26,6 +26,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import sys
+from typing import Any
 
 import pytest
 
@@ -875,3 +876,140 @@ def test_c9_spreads_a_large_vm_to_the_smallest_peak_the_storages_allow(backend: 
     # mu = 0 switches it off the same way.
     zero = dataclasses.replace(objective, mu_vm_split_per_tib=0.0)
     assert _solve(group, {}, zero, backend).breakdown.moves == 0
+
+
+# ------------------------- stage 1b, stage 2 warm start, sol_status
+
+
+def _instrumented_cbc(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """Wraps the two CBC seams so a test can see each model's x variables,
+    and each solve's command and starting x values. Solves run in the order
+    1a (stage 1, Σ r_s), 1b (stage 1 again, fewest moves), 2."""
+    from proxmox_storage_drs import optimize
+
+    seen: dict[str, list[Any]] = {"x": [], "cmd": [], "start": []}
+    real_constraints = optimize._cbc_feasibility_constraints
+    real_solve = optimize._pulp_solve
+
+    def constraints(*args: Any, **kwargs: Any) -> Any:
+        out = real_constraints(*args, **kwargs)
+        seen["x"].append(out[0])
+        return out
+
+    def pulp_solve(pulp: Any, prob: Any, cmd: Any, probing: bool = False) -> Any:
+        x = seen["x"][0 if prob.name == "stage1_reserve" else 1]
+        seen["start"].append({k: v.value() for k, v in x.items()})
+        seen["cmd"].append(cmd)
+        return real_solve(pulp, prob, cmd, probing)
+
+    monkeypatch.setattr(optimize, "_cbc_feasibility_constraints", constraints)
+    monkeypatch.setattr(optimize, "_pulp_solve", pulp_solve)
+    return seen
+
+
+def _moves_in(x: dict[tuple[str, str], Any], group: Group) -> int:
+    return sum(
+        d.pinned_reason is None and (x[d.key, d.current_storage].value() or 0.0) < 0.5
+        for d in group.disks
+    )
+
+
+@pytest.mark.skipif(not cbc_available(), reason="pulp not installed")
+def test_stage_one_b_picks_the_fewest_moves_among_minimum_shortfall_placements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Among every placement that reaches stage 1's minimum shortfall, stage
+    1b returns one with the fewest moves -- checked against exhaustive
+    enumeration of the section 14 group, whose san-a starts short."""
+    import itertools
+
+    from proxmox_storage_drs.heuristic import evaluate_assignment
+
+    group = section_14_group()
+    seen = _instrumented_cbc(monkeypatch)
+    assert _solve(group, section_14_loads(), DEFAULT_OBJECTIVE, "cbc") is not None
+
+    ids = [s.id for s in group.storages]
+    best: tuple[int, int] | None = None
+    for combo in itertools.product(ids, repeat=len(group.disks)):
+        assignment = {d.key: sid for d, sid in zip(group.disks, combo)}
+        breakdown = evaluate_assignment(
+            group, assignment, section_14_loads(), DEFAULT_OBJECTIVE, 0.0, 0.0
+        )
+        short = sum(s.shortfall_bytes for s in breakdown.reserve_statuses.values())
+        key = (short, breakdown.moves)
+        best = key if best is None or key < best else best
+    assert best is not None and best[1] > 0
+    assert _moves_in(seen["x"][0], group) == best[1]
+
+
+@pytest.mark.skipif(not cbc_available(), reason="pulp not installed")
+def test_stage_two_is_warm_started_from_stage_one_b(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stage 2 starts from stage 1b's answer, and 1b from 1a's: without that
+    incumbent CBC found no integer solution within 60 s on a 545-disk group.
+    Stage 1a itself runs cold and at gapRel 0 -- it is the proof."""
+    group = section_14_group()
+    seen = _instrumented_cbc(monkeypatch)
+    _solve(group, section_14_loads(), DEFAULT_OBJECTIVE, "cbc")
+
+    stage1a_cmd, stage1b_cmd, stage2_cmd = seen["cmd"]
+    assert not stage1a_cmd.optionsDict.get("warmStart")
+    assert stage1a_cmd.optionsDict.get("gapRel") == 0.0
+    assert stage1b_cmd.optionsDict.get("warmStart")
+    assert stage2_cmd.optionsDict.get("warmStart")
+    x1, x2 = seen["x"]
+    start = seen["start"][2]
+    assert start == {k: v.value() for k, v in x1.items()}
+    assert set(start) == set(x2)
+
+
+@pytest.mark.skipif(not cbc_available(), reason="pulp not installed")
+@pytest.mark.parametrize(
+    ("downgraded_solve", "sol_status", "status", "reserve_proven"),
+    [
+        (None, 2, "optimal", True),
+        (1, 2, "feasible", False),  # stage 1a stopped at its time limit
+        (2, 2, "optimal", True),  # stage 1b is only a start, never a proof
+        (2, 0, "optimal", True),  # 1b found nothing: stage 2 starts from 1a
+        (3, 2, "feasible", True),  # stage 2 stopped at its time limit
+    ],
+)
+def test_a_time_limited_stage_reports_feasible_not_optimal(
+    monkeypatch: pytest.MonkeyPatch,
+    downgraded_solve: int | None,
+    sol_status: int,
+    status: str,
+    reserve_proven: bool,
+) -> None:
+    """PuLP's `LpStatus` says "Optimal" for "stopped at the time limit with
+    an incumbent"; only `sol_status` tells them apart. Simulated here by
+    downgrading one solve's `sol_status` after the real solve."""
+    from proxmox_storage_drs import optimize
+
+    real_solve = optimize._pulp_solve
+    calls: list[int] = []
+
+    def pulp_solve(pulp_mod: Any, prob: Any, cmd: Any, probing: bool = False) -> Any:
+        out = real_solve(pulp_mod, prob, cmd, probing)
+        calls.append(1)
+        if len(calls) == downgraded_solve:
+            prob.sol_status = sol_status
+        return out
+
+    monkeypatch.setattr(optimize, "_pulp_solve", pulp_solve)
+    result = _solve(section_14_group(), section_14_loads(), DEFAULT_OBJECTIVE, "cbc")
+    assert len(calls) == 3
+    assert result.status == status
+    assert result.reserve_proven is reserve_proven
+    assert not result.breakdown.reserve_statuses["san-a"].violated
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_no_movable_disks_is_trivially_optimal_and_proven(backend: str) -> None:
+    group = Group(
+        name="g",
+        storages=(make_storage("a"),),
+        disks=(make_disk("101:scsi0", 1.0, 1.0, "a", pinned="tag"),),
+    )
+    result = _solve(group, {"101:scsi0": 1.0}, DEFAULT_OBJECTIVE, backend)
+    assert (result.status, result.reserve_proven) == ("optimal", True)

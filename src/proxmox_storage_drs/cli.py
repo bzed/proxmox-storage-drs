@@ -1275,15 +1275,18 @@ class _UnfixableShortfall:
 
     ``by_storage`` maps each still-short storage to its shortfall in bytes
     (whole MiB, rounded up -- `reserve.compute_reserve_status()`).
-    ``proven`` is true only for a CBC solve that finished ``optimal``: its
-    lexicographic stage 1 is what makes "no assignment of the movable disks
-    closes this" a theorem rather than the heuristic's best effort.
+    ``proven`` is true only for a CBC solve whose stage 1 proved its
+    minimum (``reserve_proven``): that lexicographic stage is what makes "no
+    assignment of the movable disks closes this" a theorem rather than a
+    best effort. A time-limited stage 2 does not weaken it -- stage 2 never
+    trades the stage 1 minimum. ``backend`` picks the unproven wording.
     ``pinned_blockers`` are the pinned disks sitting on a still-short
     storage -- the ones an operator can unpin to give the next run something
     to move; ``explain``'s ``pinned`` block already lists every other pin."""
 
     by_storage: dict[str, int]
     proven: bool
+    backend: str | None
     pinned_blockers: tuple[Disk, ...]
     # Disks that no storage can hold together with their own reserve (reserve.py).
     disks_fitting_nowhere: tuple[DiskFitsNowhere, ...] = ()
@@ -1337,7 +1340,8 @@ def _unfixable_shortfall(
         by_storage=by_storage,
         proven=solve_outcome is not None
         and solve_outcome.backend == "cbc"
-        and solve_outcome.status == "optimal",
+        and solve_outcome.reserve_proven,
+        backend=None if solve_outcome is None else solve_outcome.backend,
         pinned_blockers=tuple(d for d in _pinned_disks(group) if d.current_storage in by_storage),
         disks_fitting_nowhere=disks_fitting_nowhere(group.storages, group.disks),
     )
@@ -1352,11 +1356,14 @@ def _render_unfixable_shortfall_lines(
     if shortfall is None:
         return []
     per_storage = ", ".join(f"{sid} {format_bytes(b)}" for sid, b in shortfall.by_storage.items())
-    verdict = (
-        "no assignment of the movable disks can close it"
-        if shortfall.proven
-        else "the heuristic found no assignment that closes it (not proven: CBC did not solve)"
-    )
+    if shortfall.proven:
+        verdict = "no assignment of the movable disks can close it"
+    elif shortfall.backend == "cbc":
+        verdict = (
+            "CBC found no assignment that closes it (not proven: CBC stopped at its time limit)"
+        )
+    else:
+        verdict = "the heuristic found no assignment that closes it (not proven: CBC did not solve)"
     lines = [
         f"  ⚠ unfixable shortfall: {format_bytes(shortfall.total_bytes)} still short of the "
         f"snapshot reserve / free-space requirement after this plan ({per_storage}) -- {verdict}"
@@ -1439,17 +1446,19 @@ def _render_plan_no_moves_lines(
         return []
     if unfixable is not None:
         return []
-    proven = (
-        solve_outcome is not None
-        and solve_outcome.backend == "cbc"
-        and solve_outcome.status == "optimal"
-    )
-    verdict = (
-        "keeping the current placement scores best under the configured objective weights"
-        if proven
-        else "the heuristic found nothing better than the current placement under the "
-        "configured objective weights (not proven: CBC did not solve)"
-    )
+    cbc = solve_outcome is not None and solve_outcome.backend == "cbc"
+    if cbc and solve_outcome is not None and solve_outcome.status == "optimal":
+        verdict = "keeping the current placement scores best under the configured objective weights"
+    elif cbc:
+        verdict = (
+            "CBC found nothing better than the current placement under the configured "
+            "objective weights (not proven: CBC stopped at its time limit)"
+        )
+    else:
+        verdict = (
+            "the heuristic found nothing better than the current placement under the "
+            "configured objective weights (not proven: CBC did not solve)"
+        )
     lines = [
         f"  no moves made: {verdict} -- the gate decides that a group is planned, not that "
         "the plan must move something (explain shows the closest rejected move and why)"
@@ -2465,6 +2474,8 @@ class _SolveOutcome:
     initial_breakdown: ObjectiveBreakdown
     backend: str  # "cbc" | "heuristic"
     status: str | None  # "optimal" | "feasible" for a MILP backend, None for the heuristic
+    # CBC's stage 1 proved the minimum reserve shortfall (OptimizeResult.reserve_proven).
+    reserve_proven: bool = False
 
 
 def _solve_group(
@@ -2514,6 +2525,7 @@ def _solve_group(
                 initial_breakdown=result.initial_breakdown,
                 backend=result.backend,
                 status=result.status,
+                reserve_proven=result.reserve_proven,
             )
         if solver.backend != "auto":
             logger.warning(

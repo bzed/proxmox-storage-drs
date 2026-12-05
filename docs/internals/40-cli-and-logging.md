@@ -218,9 +218,12 @@ leave behind. When a storage is still short there, the function returns an
 `_UnfixableShortfall`. It holds:
 
 - the bytes per storage;
-- whether the result is a proof (`proven`). Only a CBC solve with status
-  `optimal` is a proof, because only its lexicographic stage 1 minimizes
-  `Σ r_s` exactly;
+- whether the result is a proof (`proven`). Only a CBC solve whose stage 1
+  proved its minimum (`_SolveOutcome.reserve_proven`) is a proof, because
+  only that lexicographic stage 1 minimizes `Σ r_s` exactly. The status of
+  stage 2 does not matter for this claim;
+- the backend, which selects the wording of an unproven result: "CBC
+  stopped at its time limit" or "CBC did not solve";
 - every pinned disk on a short storage;
 - every disk that fits on no storage with its own reserve
   (`reserve.disks_fitting_nowhere()`). The human output prints one line for each.

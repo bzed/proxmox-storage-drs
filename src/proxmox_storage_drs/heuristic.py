@@ -71,6 +71,7 @@ storages accept the same format) and does not exercise this; section
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from typing import Iterable, Mapping
 
@@ -830,6 +831,44 @@ def _vm_relocation_trials(
             yield trial
 
 
+# Above this many swap pairs, _descend() tries swaps only when no single
+# move and no whole-VM relocation improves. About 100 movable disks.
+EAGER_SWAP_PAIR_LIMIT = 5_000
+
+
+def _descend_candidate_tiers(
+    assignment: Assignment,
+    movable: tuple[Disk, ...],
+    vm_relocation_candidates: dict[int, tuple[Disk, ...]],
+    storages: tuple[Storage, ...],
+    storages_by_id: dict[str, Storage],
+    cooldown_storages: frozenset[str],
+    lazy_swaps: bool,
+) -> tuple[Iterable[Assignment], ...]:
+    """The candidate families of one `_descend()` step, as tiers scored in
+    order. Eager (small groups): one tier holding all three families, so
+    the step applies the best candidate of any kind -- what section 14's
+    worked example needs to reach its proven optimum. Lazy (more than
+    ``EAGER_SWAP_PAIR_LIMIT`` swap pairs): single moves and whole-VM
+    relocations first, swaps as a second tier the caller only scores when
+    the first tier improves nothing.
+
+    Why lazy exists: swaps are O(n^2) candidates against O(n*|S|) for the
+    other two -- 128,710 against 7,978 on a real 545-disk group, at 1.5 ms
+    per full evaluation, 209 s per step. Section 5.5 keeps swaps for the
+    case where no single move improves, and the lazy order still tries them
+    exactly then, so descend still stops only where none of the three
+    families improves. See IMPLEMENTATION_PLAN.md section 5.5."""
+    singles = _single_move_trials(assignment, movable, storages, cooldown_storages)
+    swaps = _swap_trials(assignment, movable, storages_by_id, cooldown_storages)
+    relocations = _vm_relocation_trials(
+        assignment, vm_relocation_candidates, storages, cooldown_storages
+    )
+    if lazy_swaps:
+        return (itertools.chain(singles, relocations), swaps)
+    return (itertools.chain(singles, swaps, relocations),)
+
+
 def _descend(
     group: Group,
     assignment: Assignment,
@@ -884,6 +923,7 @@ def _descend(
     movable = _movable_disks(group)
     vm_relocation_candidates = _vm_relocation_candidates(movable)
     storages_by_id = {s.id: s for s in group.storages}
+    lazy_swaps = len(movable) * (len(movable) - 1) // 2 > EAGER_SWAP_PAIR_LIMIT
     current = evaluate_assignment(
         group,
         assignment,
@@ -898,12 +938,14 @@ def _descend(
         best_value: float = current
         best_assignment: Assignment | None = None
 
-        for trials in (
-            _single_move_trials(assignment, movable, group.storages, cooldown_storages),
-            _swap_trials(assignment, movable, storages_by_id, cooldown_storages),
-            _vm_relocation_trials(
-                assignment, vm_relocation_candidates, group.storages, cooldown_storages
-            ),
+        for trials in _descend_candidate_tiers(
+            assignment,
+            movable,
+            vm_relocation_candidates,
+            group.storages,
+            storages_by_id,
+            cooldown_storages,
+            lazy_swaps,
         ):
             best_value, best_assignment = _best_of(
                 trials,
@@ -916,6 +958,8 @@ def _descend(
                 best_assignment,
                 tiny_disk_bytes,
             )
+            if lazy_swaps and best_assignment is not None:
+                break
 
         if best_assignment is None:
             break

@@ -176,11 +176,13 @@ disk. `--json` shows the same disks as `unfixable_shortfall.disks_fitting_nowher
 and the short storages as `gate.unfixable_reserve_storages`.
 
 A group whose gate said `ACT` and that then moves nothing is not being
-ignored. This line is the answer to "why not". Under
-`solver: cbc (optimal)` it is a proof. CBC first minimizes the total
-shortfall on its own, before anything else. So no placement of the movable
-disks does better. Under `solver: heuristic` the line says it is not
-proven. Shortfalls are counted in whole MiB, rounded up. One byte short
+ignored. This line is the answer to "why not". Under `solver: cbc` it is
+usually a proof. CBC first minimizes the total shortfall on its own, before
+anything else. So no placement of the movable disks does better. This proof
+also holds under `solver: cbc (feasible)`, when only the second CBC stage
+stopped at its time limit. When the first stage stopped at the time limit,
+the line says "not proven: CBC stopped at its time limit". Under
+`solver: heuristic` the line says "not proven: CBC did not solve". Shortfalls are counted in whole MiB, rounded up. One byte short
 is short. It prints as 1.00 MiB. The line repeats on every run until the
 cause is fixed. The monitoring status file carries the same warning.
 
@@ -197,8 +199,10 @@ Group tier1 → ACT: capacity spread 112.2% meets or exceeds gates.capacity_spre
     the capacity gate opened this group: with beta 0.25 per move, gamma 0.05 and delta 0.5 per TiB only a disk larger than X* = 269 GiB can pay for its move; raise objective.delta_capacity_spread or lower objective.beta_move_count to spread data more aggressively, or raise gates.capacity_spread_threshold (null disables it) to stop planning for it
 ```
 
-Under `solver: cbc (optimal)` "scores best" is proven. Under the heuristic
-the line says it is not. The second line appears only when the capacity
+Under `solver: cbc (optimal)` "scores best" is proven. Under
+`solver: cbc (feasible)` CBC stopped at its time limit, and the line says
+"CBC found nothing better" and "not proven". Under the heuristic the line
+says "the heuristic found nothing better" and "not proven". The second line appears only when the capacity
 gate opened the group. There the I/O is typically balanced already, and the
 data-spread weight alone has to pay for every move. It is a price per
 TiB, so only a disk larger than the break-even size `X*` printed on the
@@ -396,7 +400,8 @@ is `true` and `rejected_moves` is empty. `unfixable_shortfall` is `null` unless 
 plan leaves a storage short. It then holds an object with `total_bytes`,
 `by_storage`, `proven`, `pinned_blockers`. `by_storage` maps a storage id
 to the bytes still short, whole MiB rounded up. `proven` is `true` only
-for `solver_backend: "cbc"` with `solver_status: "optimal"`.
+for `solver_backend: "cbc"` when the first CBC stage proved its minimum
+shortfall. `solver_status` can then be `"optimal"` or `"feasible"`.
 `pinned_blockers` holds `disk_key`, `storage`, `reason` for every pinned
 disk on a short storage. Under `forecast.model: holt_winters` the group
 also has a `forecast` object: `model`, `used`, `backtest_error`,
