@@ -100,6 +100,18 @@ texts from that `config.yaml` and asks for exactly the texts the capture
 stored. `--step`, by contrast, is in `manifest.json` only, and replay
 recovers it through `RangeStepMismatch`.
 
+A `--step` coarser than `metrics.step` gives range data on a coarser grid
+than the replayed configuration expects. Two consumers adjust for that. The
+coverage probe (`compute_disk_coverage()`) counts the expected samples on
+the grid of the step it actually got. Before this adjustment, a 15 min
+capture replayed at 5 min showed 33 % coverage for every disk, and every
+disk fell back to load 0. The forecaster's raw series
+(`loadmodel._fetch_raw_quantity_series()`) goes through
+`metrics.hold_to_configured_step()`. That function holds each value on the
+`metrics.step` grid until the next sample, at most one coarse step long.
+`seasonal_periods` therefore still spans one season. The held values add
+no detail that the capture did not have.
+
 ### `now` has to be controllable, all the way down
 
 Section 16.1 promises: "two captures of an unchanged cluster produce

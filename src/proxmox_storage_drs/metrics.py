@@ -191,6 +191,39 @@ def safe_range_step_seconds(step_seconds: float, rate_window_seconds: float) -> 
     return float(max(1, int(step_seconds // divisor)))
 
 
+def hold_to_configured_step(
+    points: Sequence[Sequence[Any]], step_seconds: float, coarse_step_seconds: float
+) -> list[list[Any]]:
+    """Spread a series sampled at ``coarse_step_seconds`` onto the finer
+    ``step_seconds`` grid by holding each value until the next sample, as
+    Prometheus itself fills a range query between scrapes. Each point
+    ``[timestamp, value]`` becomes up to ``round(coarse/step)`` points at
+    ``timestamp + k * step_seconds``, never at or past the next sample's
+    timestamp; the last point is kept once, never extended past the end of
+    the data. Returns ``[timestamp, value]`` lists. A no-op copy when
+    ``coarse_step_seconds <= step_seconds``.
+
+    Only a ``--replay`` of a bundle captured with ``collect-testdata
+    --step`` coarser than ``metrics.step`` needs this: the forecaster
+    treats its input as index-spaced (``seasonal_periods`` samples per
+    cycle at ``metrics.step``), so coarser points would shrink every season
+    by the step ratio. Holding values keeps the time axis right; it cannot
+    restore detail the capture never had. See IMPLEMENTATION_PLAN.md
+    section 16.5."""
+    if coarse_step_seconds <= step_seconds:
+        return [list(p) for p in points]
+    ratio = max(1, round(coarse_step_seconds / step_seconds))
+    out: list[list[Any]] = []
+    for index, (timestamp, value) in enumerate(points):
+        next_timestamp = float(points[index + 1][0]) if index + 1 < len(points) else None
+        for k in range(ratio if next_timestamp is not None else 1):
+            held = float(timestamp) + k * step_seconds
+            if next_timestamp is not None and held >= next_timestamp:
+                break
+            out.append([held, value])
+    return out
+
+
 def decimate_to_configured_step(
     points: Sequence[Any], step_seconds: float, safe_step_seconds: float
 ) -> list[Any]:
@@ -958,7 +991,6 @@ def compute_disk_coverage(
     """
     end = now if now is not None else time.time()
     start = end - window.lookback_seconds
-    expected_samples = max(1, round(window.lookback_seconds / metrics.step_seconds) + 1)
     coverage: dict[DiskKey, float] = {}
     for batch_selector in group_query_selectors(metrics.labels.vmid, selector, vmids):
         expr = build_rate_promql(
@@ -1008,6 +1040,14 @@ def compute_disk_coverage(
             pieces = split_range_query(client, expr, start, end, query_step)
         result = stitch_range_results(pieces)
 
+        # The grid the points sit on: the configured step, or -- only when a
+        # --replay bundle was captured with a coarser `collect-testdata
+        # --step` (RangeStepMismatch above) -- that coarser step. Counting
+        # coarse points against the configured grid read every disk as
+        # ~step/query_step covered (33% for a 15 min capture replayed at
+        # 5 min), so every disk fell back to load 0.
+        grid_step_seconds = max(metrics.step_seconds, query_step)
+        expected_samples = max(1, round(window.lookback_seconds / grid_step_seconds) + 1)
         for series in result:
             labels = series.get("metric", {})
             vmid_raw = labels.get(metrics.labels.vmid)

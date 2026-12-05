@@ -182,9 +182,12 @@ the `.tar.gz` it was sent as. Run
 
   This is the failure mode to expect if you hand-edit a bundle's
   `config.yaml` to a `window.lookback`/`metrics.step` combination the
-  capture never anticipated. It is also the failure mode if `--step` was
-  overridden at capture time to something a replayed forecast does not
-  expect.
+  capture never anticipated.
+- A bundle captured with a `--step` coarser than `metrics.step` replays
+  with the bundle configuration. The coverage check counts samples on the
+  coarser grid. The forecast holds each coarse value on the
+  `metrics.step` grid. The replay therefore sees the same loads as the
+  live run, at less time resolution.
 - The tool reads `state.json` from the bundle if present. It never writes
   the file. A replay never touches the host's real state.
 

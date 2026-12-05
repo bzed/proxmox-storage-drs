@@ -32,6 +32,7 @@ from proxmox_storage_drs.metrics import (
     compute_disk_coverage,
     decimate_to_configured_step,
     group_query_selectors,
+    hold_to_configured_step,
     parse_disk_range_series,
     parse_disk_series,
     raw_metric_name,
@@ -315,6 +316,20 @@ def _fetch_raw_quantity_series(
                 {
                     **series,
                     "values": decimate_to_configured_step(
+                        series.get("values", []), step_seconds, actual_step
+                    ),
+                }
+                for series in result
+            ]
+        elif actual_step > step_seconds:
+            # --replay of a bundle captured with a coarser --step
+            # (RangeStepMismatch in _issue_chunked_range_query): hold each
+            # value on the configured grid so seasonal_periods still spans
+            # one season, see metrics.hold_to_configured_step().
+            result = [
+                {
+                    **series,
+                    "values": hold_to_configured_step(
                         series.get("values", []), step_seconds, actual_step
                     ),
                 }
