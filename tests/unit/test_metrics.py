@@ -14,8 +14,14 @@ from typing import Any
 import pytest
 
 from proxmox_storage_drs.config import MetricLabels, MetricsConfig, PrometheusConfig, WindowConfig
-from proxmox_storage_drs.exceptions import BundleError, MetricsError, RangeStepMismatch
+from proxmox_storage_drs.exceptions import (
+    BundleError,
+    MetricsError,
+    QueryTooLarge,
+    RangeStepMismatch,
+)
 from proxmox_storage_drs.metrics import (
+    SPLIT_EXHAUSTED_MARKER,
     DiskKey,
     PrometheusClient,
     build_node_selector,
@@ -28,6 +34,7 @@ from proxmox_storage_drs.metrics import (
     raw_metric_name,
     resolve_node_selector,
     safe_range_step_seconds,
+    split_range_query,
     stitch_range_results,
     verify_metrics,
 )
@@ -995,3 +1002,127 @@ def test_bearer_token_wins_over_basic_auth_on_the_wire() -> None:
 def test_basic_auth_is_sent_without_bearer_token() -> None:
     client = PrometheusClient(replace(PROM_CONFIG, username="u", password="p"))
     assert client._auth() == ("u", "p")
+
+
+# ------------------------------------------------------ split_range_query
+
+
+_PROMETHEUS_MAX_SAMPLES_BODY = (
+    '{"error":"query processing would load too many samples into memory in query '
+    'execution","errorType":"error","status":"error"}'
+)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _PROMETHEUS_MAX_SAMPLES_BODY,
+        "exceeded maximum resolution of 11,000 points per timeseries",
+        "cannot select more than -search.maxSamplesPerQuery=1000000 samples",
+        "too many points; the limit is -search.maxPointsPerTimeseries=30000",
+    ],
+)
+def test_non_200_size_refusal_raises_query_too_large(body: str) -> None:
+    """The live Prometheus error from a cluster-wide coverage probe, and the
+    VictoriaMetrics equivalents: a size refusal, retryable with a shorter
+    range."""
+    session = FakeSession({"/api/v1/query_range": FakeResponse(500, {}, body)})
+    client = PrometheusClient(PROM_CONFIG, session=session)
+    with pytest.raises(QueryTooLarge, match="HTTP 500"):
+        client.range_query("up", 0.0, 3600.0, 300.0)
+
+
+def test_non_200_other_error_is_not_query_too_large() -> None:
+    session = FakeSession({"/api/v1/query_range": FakeResponse(500, {}, "boom")})
+    client = PrometheusClient(PROM_CONFIG, session=session)
+    with pytest.raises(MetricsError) as excinfo:
+        client.range_query("up", 0.0, 3600.0, 300.0)
+    assert not isinstance(excinfo.value, QueryTooLarge)
+
+
+class _SizeLimitedFakeClient(PrometheusClient):
+    """Refuses every request longer than ``max_span_seconds`` with
+    ``QueryTooLarge``; answers the rest with one series that has a point
+    on every ``start + k * step`` instant, like a real backend would."""
+
+    def __init__(self, max_span_seconds: float) -> None:
+        super().__init__(PROM_CONFIG)
+        self._max_span_seconds = max_span_seconds
+        self.requests: list[tuple[float, float, float]] = []
+
+    def range_query(
+        self, promql: str, start_epoch_seconds: float, end_epoch_seconds: float, step_seconds: float
+    ) -> list[dict[str, Any]]:
+        del promql
+        self.requests.append((start_epoch_seconds, end_epoch_seconds, step_seconds))
+        if end_epoch_seconds - start_epoch_seconds > self._max_span_seconds:
+            raise QueryTooLarge("HTTP 500: too many samples")
+        values = []
+        ts = start_epoch_seconds
+        while ts <= end_epoch_seconds:
+            values.append([ts, "1"])
+            ts += step_seconds
+        return [{"metric": {"vmid": "101", "instance": "scsi0"}, "values": values}]
+
+
+def test_split_range_query_sends_one_request_when_it_fits() -> None:
+    client = _SizeLimitedFakeClient(max_span_seconds=86400.0)
+    pieces = split_range_query(client, "q", 0.0, 3600.0, 300.0)
+    assert client.requests == [(0.0, 3600.0, 300.0)]
+    assert [(start, end) for start, end, _r in pieces] == [(0.0, 3600.0)]
+
+
+def test_split_range_query_halves_on_the_step_grid_until_it_fits() -> None:
+    """24 steps over 7200s, at most 1800s per request: 7200 -> 2 x 3600 ->
+    4 x 1800. Every split point lies on the 300s grid, and the stitched
+    result has exactly the 25 instants the whole request would have had --
+    each shared boundary instant once, not twice."""
+    client = _SizeLimitedFakeClient(max_span_seconds=1800.0)
+    pieces = split_range_query(client, "q", 0.0, 7200.0, 300.0)
+    assert [(start, end) for start, end, _r in pieces] == [
+        (0.0, 1800.0),
+        (1800.0, 3600.0),
+        (3600.0, 5400.0),
+        (5400.0, 7200.0),
+    ]
+    stitched = stitch_range_results(pieces)
+    assert [ts for ts, _v in stitched[0]["values"]] == [i * 300.0 for i in range(25)]
+
+
+def test_split_range_query_split_point_stays_on_an_odd_step_grid() -> None:
+    """3 steps cannot halve evenly: the split falls on start + 1 step, never
+    between grid instants."""
+    client = _SizeLimitedFakeClient(max_span_seconds=600.0)
+    pieces = split_range_query(client, "q", 100.0, 1000.0, 300.0)
+    assert [(start, end) for start, end, _r in pieces] == [(100.0, 400.0), (400.0, 1000.0)]
+
+
+def test_split_range_query_gives_up_below_two_steps() -> None:
+    """Nothing smaller than one step exists to try: a plain MetricsError,
+    not QueryTooLarge, so no caller retries it again."""
+    client = _SizeLimitedFakeClient(max_span_seconds=100.0)
+    with pytest.raises(MetricsError, match=SPLIT_EXHAUSTED_MARKER) as excinfo:
+        split_range_query(client, "q", 0.0, 1200.0, 300.0)
+    assert not isinstance(excinfo.value, QueryTooLarge)
+
+
+def test_split_range_query_does_not_retry_other_errors() -> None:
+    session = FakeSession({"/api/v1/query_range": FakeResponse(500, {}, "boom")})
+    client = PrometheusClient(PROM_CONFIG, session=session)
+    with pytest.raises(MetricsError, match="boom"):
+        split_range_query(client, "q", 0.0, 86400.0, 300.0)
+    assert len(session.calls) == 1
+
+
+def test_compute_disk_coverage_splits_a_too_large_probe() -> None:
+    """The live failure: verify-metrics' cluster-wide coverage probe over a
+    whole day refused as too many samples. Split, it still measures full
+    coverage."""
+    metrics = MetricsConfig(rate_window_seconds=600.0, step_seconds=300.0, labels=MetricLabels())
+    window = WindowConfig(lookback_seconds=7200.0, quantile=0.95, min_coverage=0.8)
+    client = _SizeLimitedFakeClient(max_span_seconds=1800.0)
+
+    coverage = compute_disk_coverage(client, metrics, window, now=7200.0)
+
+    assert len(client.requests) > 1
+    assert coverage[DiskKey(vmid=101, device="scsi0")] == 1.0

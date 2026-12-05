@@ -22,7 +22,7 @@ import importlib.resources
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
 import jsonschema
@@ -1528,3 +1528,25 @@ def _validate_semantics(config: Config, *, require_connection: bool = True) -> l
         raise ConfigError("config validation failed:\n  " + "\n  ".join(errors))
 
     return warnings
+
+
+def with_rate_window(config: Config, rate_window_seconds: float) -> Config:
+    """Return ``config`` with ``metrics.rate_window`` set to ``rate_window_seconds``
+    (seconds), for a one-run override such as ``collect-testdata --rate-window``.
+
+    Applies the same ``rate_window >= 4 * pvestatd_push_interval`` rule the
+    config loader applies (section 11.1), through the same check function.
+    Raises :class:`ConfigError` when the value is not positive or breaks that
+    rule. Does not touch any other setting: ``metrics.step`` keeps its value.
+    See IMPLEMENTATION_PLAN.md section 16.4.
+    """
+    if rate_window_seconds <= 0:
+        raise ConfigError(f"--rate-window must be positive (got {rate_window_seconds:g}s)")
+    updated = replace(
+        config, metrics=replace(config.metrics, rate_window_seconds=rate_window_seconds)
+    )
+    errors: list[str] = []
+    _check_metrics(updated, errors)
+    if errors:
+        raise ConfigError("--rate-window: " + "; ".join(errors))
+    return updated

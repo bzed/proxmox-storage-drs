@@ -55,10 +55,17 @@ from proxmox_storage_drs.anonymize import (
     salt_fingerprint,
     sanitize_snapshot_name,
 )
-from proxmox_storage_drs.config import Config, ResolvedConfig
-from proxmox_storage_drs.exceptions import BundleError, MetricsError, PveApiError, TopologyError
+from proxmox_storage_drs.config import Config, ResolvedConfig, with_rate_window
+from proxmox_storage_drs.exceptions import (
+    BundleError,
+    MetricsError,
+    PveApiError,
+    QueryTooLarge,
+    TopologyError,
+)
 from proxmox_storage_drs.metrics import (
     RAW_METRIC_FIELDS,
+    SPLIT_EXHAUSTED_MARKER,
     VMID_QUERY_BATCH_SIZE,
     DiskKey,
     PrometheusClient,
@@ -72,6 +79,7 @@ from proxmox_storage_drs.metrics import (
     raw_metric_name,
     resolve_node_selector,
     safe_range_step_seconds,
+    split_range_query,
     stitch_range_results,
     verify_metrics,
 )
@@ -138,6 +146,10 @@ class CaptureOptions:
       Prometheus range to capture. None uses ``support.capture_range``.
     - ``step_seconds`` (float seconds or None, default None): step of the range
       queries. None uses ``metrics.step``.
+    - ``rate_window_seconds`` (float seconds or None, default None): ``rate()``
+      window for this capture only. None uses ``metrics.rate_window``. The bundle's
+      ``config.yaml`` carries the value, so a replay of the bundle asks for the
+      same queries.
     - ``no_series`` (boolean, default False): skip the range queries. The bundle
       then holds topology, instant queries and findings only.
     - ``no_archive`` (boolean, default False): write only the directory, with no
@@ -153,6 +165,7 @@ class CaptureOptions:
     estimate_only: bool = False
     range_seconds: float | None = None  # None -> support.capture_range
     step_seconds: float | None = None  # None -> metrics.step
+    rate_window_seconds: float | None = None  # None -> metrics.rate_window
     no_series: bool = False
     no_archive: bool = False
     salt_path: str | None = None  # None -> support.salt_path
@@ -171,6 +184,11 @@ class CaptureEstimate:
     - ``range_seconds`` (float seconds): length of the captured range.
     - ``step_seconds`` (float seconds): step that the caller asked for. The queries
       can use a finer step, see :func:`estimate_capture`.
+    - ``query_step_seconds`` (float seconds): step that the range queries really
+      use. It is ``step_seconds`` when that is below ``rate_window_seconds``.
+      Otherwise it is a whole-second step just below ``rate_window_seconds``, so a
+      larger ``step_seconds`` cannot bring it to ``rate_window_seconds`` or above.
+    - ``rate_window_seconds`` (float seconds): the ``rate()`` window of the capture.
     """
 
     group_count: int
@@ -179,6 +197,8 @@ class CaptureEstimate:
     sample_points: int
     range_seconds: float
     step_seconds: float
+    query_step_seconds: float
+    rate_window_seconds: float
 
     def exceeds(self, max_series_points: int) -> bool:
         """Return True when ``sample_points`` is above ``max_series_points``.
@@ -253,6 +273,35 @@ def estimate_capture(
         sample_points=sample_points,
         range_seconds=range_seconds,
         step_seconds=step_seconds,
+        query_step_seconds=query_step_seconds,
+        rate_window_seconds=config.metrics.rate_window_seconds,
+    )
+
+
+def refusal_reason(estimate: CaptureEstimate, max_series_points: int) -> str:
+    """The operator-facing reason a capture of ``estimate`` is refused against
+    ``max_series_points`` (``support.max_series_points``, a sample count).
+
+    Names only the flags that can actually help: once the configured step
+    reaches ``rate_window``, the queried step stays just below
+    ``rate_window`` (:func:`~proxmox_storage_drs.metrics.safe_range_step_seconds`),
+    so a larger ``--step`` barely shrinks the capture and ``--rate-window`` is
+    the lever instead. See IMPLEMENTATION_PLAN.md section 16.2.
+    """
+    text = (
+        f"estimated {estimate.sample_points} series sample points exceeds "
+        f"support.max_series_points ({max_series_points})"
+    )
+    if estimate.step_seconds >= estimate.rate_window_seconds:
+        return (
+            f"{text} -- the range queries use a {estimate.query_step_seconds:g}s step, "
+            f"just below rate_window ({estimate.rate_window_seconds:g}s), whatever --step "
+            "says; pass --range, a larger --rate-window or --no-series to bring it under, "
+            "or raise the config limit"
+        )
+    return (
+        f"{text} -- pass --range, --step or --no-series to bring it under, "
+        "or raise the config limit"
     )
 
 
@@ -265,14 +314,15 @@ class CallRecord:
 
     - ``description`` (string): the request, such as ``vm_config(101)`` or the PromQL
       text with its path.
-    - ``outcome`` (string): ``ok``, ``http_error``, ``empty``, ``refused`` or
-      ``skipped``.
+    - ``outcome`` (string): ``ok``, ``http_error``, ``empty``, ``refused``,
+      ``skipped`` or ``too_large``. ``too_large`` means that Prometheus refused the
+      request as too big and the capture retried it as smaller requests.
     - ``detail`` (string or None): the error text for an ``http_error``, otherwise
       None.
     """
 
     description: str
-    outcome: str  # ok | http_error | empty | refused | skipped
+    outcome: str  # ok | http_error | empty | refused | skipped | too_large
     detail: str | None = None
 
 
@@ -299,10 +349,12 @@ class CaptureLog:
         """True when no call failed.
 
         A call failed when its outcome is ``http_error`` or ``refused``. The outcomes
-        ``ok``, ``empty`` and ``skipped`` do not count as failures. ``empty`` means
-        that the request worked and returned no data.
+        ``ok``, ``empty``, ``skipped`` and ``too_large`` do not count as failures.
+        ``empty`` means that the request worked and returned no data. ``too_large``
+        is followed by smaller retries; when even the smallest retry is too large,
+        the capture step records its own ``http_error``.
         """
-        return all(c.outcome in ("ok", "empty", "skipped") for c in self.calls)
+        return all(c.outcome in ("ok", "empty", "skipped", "too_large") for c in self.calls)
 
 
 def _guarded(log: CaptureLog, description: str, fn: Callable[[], Any]) -> Any | None:
@@ -535,6 +587,13 @@ class RecordingPrometheusClient(PrometheusClient):
         description = f"{path} {params.get('query', params)}"
         try:
             result = super()._get(path, params)
+        except QueryTooLarge as exc:
+            # Not a failure on its own: split_range_query() retries the same
+            # query over shorter ranges. If even the smallest piece is too
+            # large, that caller raises a plain MetricsError, and the
+            # capture step that called it records the failure.
+            self._log.record(description, "too_large", str(exc))
+            raise
         except MetricsError as exc:
             self._log.record(description, "http_error", str(exc))
             raise
@@ -1343,6 +1402,14 @@ def _capture_prometheus_files(
     except MetricsError as exc:
         log.record("verify_metrics", "http_error", str(exc))
         verify_report = None
+    if verify_report is not None:
+        # verify_metrics() turns a failed coverage probe into a finding, not
+        # an exception. The recording client logs an ordinary HTTP failure
+        # itself, but a probe that split_range_query() gave up on only left
+        # `too_large` entries -- record the give-up so log.ok is honest.
+        for finding in verify_report.findings:
+            if finding.level == "error" and SPLIT_EXHAUSTED_MARKER in finding.message:
+                log.record("verify_metrics coverage", "http_error", finding.message)
 
     # The REAL node names: this selector is sent to the real Prometheus
     # (recording_prom's calls are genuine HTTP requests), and only a
@@ -1437,6 +1504,11 @@ def capture_bundle(
     see :func:`write_bundle_dir`/:func:`write_tarball` for that; this
     function's job stops at producing the in-memory :class:`Bundle`."""
     config = resolved.config
+    if options.rate_window_seconds is not None:
+        # Applied to the Config itself, not passed alongside: every query
+        # text, the estimate and _anonymized_config_dict() then agree, and
+        # the bundle's config.yaml makes a replay rebuild the same text.
+        config = with_rate_window(config, options.rate_window_seconds)
     capture_now = now or datetime.now(timezone.utc)
     log = CaptureLog()
     recording_pve = RecordingPveClient(pve_client, log)
@@ -1454,9 +1526,7 @@ def capture_bundle(
     )
     if not options.no_series and estimate.exceeds(config.support.max_series_points):
         raise BundleError(
-            f"capture refused: estimated {estimate.sample_points} series sample points exceeds "
-            f"support.max_series_points ({config.support.max_series_points}) -- pass --range, "
-            "--step or --no-series to bring it under, or raise the config limit"
+            f"capture refused: {refusal_reason(estimate, config.support.max_series_points)}"
         )
 
     salt = _load_salt(options, config, log)
@@ -1545,12 +1615,21 @@ def _issue_range_chunks(
     chunk_start = start_epoch
     while chunk_start < end_epoch:
         chunk_end = min(chunk_start + _CHUNK_SECONDS, end_epoch)
+        # split_range_query(): every successful piece lands in
+        # client.captured on its own, so the bundle file stitches them like
+        # any other chunk; the refused attempts are logged as `too_large`.
         _guarded(
             log,
             f"range_query chunk [{chunk_start:.0f},{chunk_end:.0f}]",
-            partial(client.range_query, promql, chunk_start, chunk_end, step_seconds),
+            partial(_split_and_stitch, client, promql, chunk_start, chunk_end, step_seconds),
         )
         chunk_start = chunk_end
+
+
+def _split_and_stitch(
+    client: PrometheusClient, promql: str, start: float, end: float, step_seconds: float
+) -> list[dict[str, Any]]:
+    return stitch_range_results(split_range_query(client, promql, start, end, step_seconds))
 
 
 def _stitch_range_captures(
@@ -1992,6 +2071,8 @@ def _build_manifest(
             "synthetic_now_epoch": synthetic_now_epoch,
             "range_seconds": estimate.range_seconds,
             "step_seconds": estimate.step_seconds,
+            "query_step_seconds": estimate.query_step_seconds,
+            "rate_window_seconds": estimate.rate_window_seconds,
             "no_series": options.no_series,
             # X-08: not identifiers, carried verbatim (section 16.1/16.3).
             # `None` when the version call itself failed or the response

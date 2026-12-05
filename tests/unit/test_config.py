@@ -708,3 +708,20 @@ def test_duplicate_group_name_is_refused(tmp_path: Path) -> None:
     data["groups"] = [first, {**first, "name": first["name"]}]
     with pytest.raises(ConfigError, match=f"duplicate group name '{first['name']}'"):
         config.load_config(str(write_config(tmp_path, data)), env={})
+
+
+def test_with_rate_window_replaces_only_the_rate_window(tmp_path: Path) -> None:
+    loaded = config.load_config(str(write_config(tmp_path, minimal_config_dict())), env={})
+    original = loaded.config
+    updated = config.with_rate_window(original, 1800.0)
+    assert updated.metrics.rate_window_seconds == 1800.0
+    assert updated.metrics.step_seconds == original.metrics.step_seconds
+    assert original.metrics.rate_window_seconds == 300.0  # the original is untouched
+
+
+@pytest.mark.parametrize("seconds", [0.0, -5.0, 10.0])
+def test_with_rate_window_rejects_invalid_values(tmp_path: Path, seconds: float) -> None:
+    """10s is below 4x the default 10s pvestatd_push_interval."""
+    loaded = config.load_config(str(write_config(tmp_path, minimal_config_dict())), env={})
+    with pytest.raises(ConfigError, match="--rate-window"):
+        config.with_rate_window(loaded.config, seconds)

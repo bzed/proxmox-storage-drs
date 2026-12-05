@@ -75,6 +75,31 @@ span. It keeps one series per disk. It deduplicates every point from
 every chunk by timestamp. The result is one file per query text,
 regardless of how many separate HTTP calls produced its content.
 
+A chunk can still be too large for the backend. Each chunk goes through
+`metrics.split_range_query()`, which halves the range on a size refusal
+(`docs/internals/30-metrics.md`). Every piece that succeeds lands in
+`client.captured` like any other chunk, so the stitch above covers the
+pieces too. `RecordingPrometheusClient` logs each refused attempt with the
+outcome `too_large`. `CaptureLog.ok` does not count `too_large` as a
+failure, because a smaller retry follows. When the smallest piece is still
+too large, the capture step logs `http_error`. For `verify_metrics()`, whose
+coverage probe turns the error into a finding, `_capture_prometheus_files()`
+finds the `SPLIT_EXHAUSTED_MARKER` text in the error finding and logs the
+`http_error` itself.
+
+### `--rate-window`: a per-capture override in the config itself
+
+`CaptureOptions.rate_window_seconds` replaces `metrics.rate_window` in the
+`Config` before the capture starts. `config.with_rate_window()` makes the
+copy and applies the same `rate_window >= 4 · pvestatd_push_interval` check
+as the config loader. The capture applies the override to the config, not
+as a separate argument, for one reason: every query text contains the
+window (`rate(x[300s])`). The bundle's `config.yaml` is built from the
+same `Config`, so it carries the new window. A replay builds its query
+texts from that `config.yaml` and asks for exactly the texts the capture
+stored. `--step`, by contrast, is in `manifest.json` only, and replay
+recovers it through `RangeStepMismatch`.
+
 ### `now` has to be controllable, all the way down
 
 Section 16.1 promises: "two captures of an unchanged cluster produce

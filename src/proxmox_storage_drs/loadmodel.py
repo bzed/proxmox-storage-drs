@@ -36,6 +36,7 @@ from proxmox_storage_drs.metrics import (
     parse_disk_series,
     raw_metric_name,
     safe_range_step_seconds,
+    split_range_query,
     stitch_range_results,
 )
 from proxmox_storage_drs.topology import Group
@@ -243,20 +244,22 @@ def _issue_chunked_range_query(
     step = query_step
     while chunk_start < end_epoch_seconds:
         chunk_end = min(chunk_start + RANGE_QUERY_CHUNK_SECONDS, end_epoch_seconds)
+        # split_range_query(): a day-sized chunk can still exceed the
+        # backend's sample limit; it halves the chunk until it fits.
         try:
-            result = client.range_query(promql, chunk_start, chunk_end, step)
+            pieces = split_range_query(client, promql, chunk_start, chunk_end, step)
         except RangeStepMismatch as exc:
             # collect-testdata --step overrode config.metrics.step for this
             # bundle's capture (manifest.json's capture.step_seconds, never
             # written to config.yaml) -- use the step it actually has.
             step = exc.actual_step_seconds
-            result = client.range_query(promql, chunk_start, chunk_end, step)
+            pieces = split_range_query(client, promql, chunk_start, chunk_end, step)
         except BundleError:
             if step == configured_step:
                 raise
             step = configured_step
-            result = client.range_query(promql, chunk_start, chunk_end, step)
-        captures.append((chunk_start, chunk_end, result))
+            pieces = split_range_query(client, promql, chunk_start, chunk_end, step)
+        captures.extend(pieces)
         chunk_start = chunk_end
     if not captures:
         return step, []

@@ -30,6 +30,19 @@ class MetricsError(DrsError):
     """
 
 
+class QueryTooLarge(MetricsError):
+    """Prometheus refused a query because it would load too many samples or
+    points -- Prometheus' own ``query.max-samples`` limit ("query processing
+    would load too many samples into memory"), VictoriaMetrics'
+    ``-search.maxSamplesPerQuery``/``-search.maxPointsPerTimeseries``, or the
+    11,000-points-per-series resolution limit. A property of the request's
+    *size*, not of the query: the same query over a shorter time range
+    succeeds, which is what ``metrics.split_range_query()`` relies on.
+
+    See IMPLEMENTATION_PLAN.md section 3.3/16.2.
+    """
+
+
 class PveApiError(DrsError):
     """The Proxmox VE API returned an error or an unusable response.
 

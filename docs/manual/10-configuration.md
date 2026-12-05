@@ -1682,7 +1682,9 @@ Positive integer, default `5000000`.
 `collect-testdata` prints the estimated number of series samples before it fetches
 anything. Above this ceiling, it refuses to run. It never truncates the data
 silently. The refusal names the `--range`/`--step`/`--no-series` flags that would
-bring the estimate under the ceiling.
+bring the estimate under the ceiling. When the step is at or above
+`metrics.rate_window`, a larger `--step` does not help, and the refusal names
+`--rate-window` instead of `--step`.
 
 ### `support.capture_range`
 

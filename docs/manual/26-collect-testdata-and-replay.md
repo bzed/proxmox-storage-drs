@@ -34,7 +34,7 @@ pve-storage-drs -c /etc/pve/drs.yaml collect-testdata --estimate
 
 ```
 groups: 2   disks: 47
-range: 2.0d  step: 5.0m
+range: 2.0d  step: 5.0m  query step: 2.5m  rate window: 5.0m
 estimated Prometheus queries: 57
 estimated series sample points: 324864
 ```
@@ -53,10 +53,46 @@ step works around a gigapipe backend bug (`docs/internals/30-metrics.md`).
 It doubles the points actually captured. `--estimate` accounts for this.
 The printed figure matches what a real capture stores, not the configured
 step's naive arithmetic. The `support.max_series_points` refusal below
-compares against the same number.
+compares against the same number. `--estimate` prints the step the range
+queries use as `query step`, next to the `rate window`.
+
+`--step` alone cannot make the capture much smaller. The range queries
+always use a step below `metrics.rate_window`. A larger `--step` only moves
+the query step closer to the rate window. With the default `5m` rate window,
+these are the query steps:
+
+| `--step` | query step |
+|---|---|
+| `5m` | 150 s |
+| `10m` | 200 s |
+| `30m` | 257 s |
+| `1h` | 276 s |
+
+The capture therefore always holds at least about `range / rate_window`
+points per disk and metric. Use `--rate-window` to lower that floor. For
+example, `--rate-window 30m --step 30m` gives a query step of 900 s. That is
+six times fewer points than the defaults.
+
+A larger rate window changes the data, not only its size. `rate()` averages
+over the window. A load peak shorter than the window becomes flatter. The
+bundle then shows the load as a configuration with that rate window sees it.
+The bundle `config.yaml` records the rate window, so `--replay` with the
+bundle configuration asks for the same queries. A replay with your own
+configuration through `-c` asks for different query texts. The bundle has
+no response for those texts, and the replay stops with an error.
+
+A capture never fails only because a single Prometheus request is too
+large. When Prometheus refuses a request because it would load too many
+samples, the tool splits the time range in two and tries again. The tool
+repeats the split until each request is small enough. The manifest records
+each refused request with the outcome `too_large`. A `too_large` entry is
+not a failure. The capture fails only if a request for a single step is
+still too large.
 
 Above `support.max_series_points` (default 5,000,000) the real capture
-refuses outright. It names the flags that bring the count under the limit:
+refuses outright. It names the flags that bring the count under the limit.
+When `--step` is at or above `metrics.rate_window`, the refusal names
+`--rate-window` instead of `--step`:
 
 | Option | Effect |
 |---|---|
@@ -64,6 +100,7 @@ refuses outright. It names the flags that bring the count under the limit:
 | `--estimate` | Reads the full PVE inventory (one planning run's worth of API calls), prints the estimate above, and exits. It fetches nothing from Prometheus. |
 | `--range DURATION` | Override the series capture range (default `support.capture_range`). |
 | `--step DURATION` | Override the series resolution (default `metrics.step`). |
+| `--rate-window DURATION` | Override `metrics.rate_window` for this capture only (default `metrics.rate_window`). The bundle `config.yaml` records the value. |
 | `--no-series` | Topology, instant queries and findings only. The bundle has no per-disk time series, so it cannot exercise the `holt_winters` forecast. It is much smaller. |
 | `--no-archive` | Write the directory only, skip the `.tar.gz`. |
 | `--salt-file PATH` | Use a different anonymization salt (default `support.salt_path`). |

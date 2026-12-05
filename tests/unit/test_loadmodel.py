@@ -1137,3 +1137,35 @@ def test_apply_forecast_leaves_idle_and_no_series_matched_alone() -> None:
     )
     result = apply_forecast(idle, group, {"101:scsi0": 2.0})
     assert result.idle and result.no_series_matched
+
+
+def test_fetch_raw_quantity_series_splits_a_chunk_the_backend_calls_too_large() -> None:
+    """A day-sized chunk can still exceed the backend's sample limit;
+    ``split_range_query()`` halves it, and the stitched series is the one
+    the whole chunk would have returned."""
+    from proxmox_storage_drs.exceptions import QueryTooLarge
+
+    class _TooLargeOverAnHour(_WindowTrackingFakeClient):
+        def range_query(
+            self,
+            promql: str,
+            start_epoch_seconds: float,
+            end_epoch_seconds: float,
+            step_seconds: float,
+        ) -> list[dict[str, Any]]:
+            self.requested_windows.append((start_epoch_seconds, end_epoch_seconds, step_seconds))
+            if end_epoch_seconds - start_epoch_seconds > 3600.0:
+                raise QueryTooLarge("too many samples")
+            return [range_series(101, "scsi0", [(start_epoch_seconds, 1.0)])]
+
+    metrics = MetricsConfig(rate_window_seconds=7200.0, step_seconds=900.0, labels=MetricLabels())
+    client = _TooLargeOverAnHour({})
+
+    result = _fetch_raw_quantity_series(client, metrics, "read_ops", 0.0, 7200.0, 900.0, None)
+
+    assert client.requested_windows == [
+        (0.0, 7200.0, 900.0),
+        (0.0, 3600.0, 900.0),
+        (3600.0, 7200.0, 900.0),
+    ]
+    assert result[DiskKey(vmid=101, device="scsi0")] == ((0.0, 1.0), (3600.0, 1.0))

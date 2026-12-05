@@ -4454,17 +4454,34 @@ samples, about 12000 samples per disk at the defaults, or roughly 2.4 million sa
   flags that would bring the capture under it;
 - `--range`, `--step` and `--no-series` override the capture range, the resolution and the range
   queries respectively, each recorded in the manifest so the author can see what they are missing
-  rather than inferring it from a short file.
+  rather than inferring it from a short file;
+- `--rate-window` overrides `metrics.rate_window` for the capture. It exists because `--step` alone
+  cannot shrink a capture past a floor: the gigapipe `step >= rate_window` workaround (§3.4) keeps
+  every `rate()` range query's actual step strictly below `rate_window`, so the stored payload is
+  never less than about `6 · |disks| · capture_range / rate_window` samples, and doubling `--step`
+  above `rate_window` only moves the query step closer to it (7–25 %, not 50 %). The override is
+  applied to the `Config` itself, so the query texts, the estimate and the bundle's `config.yaml`
+  agree, and a replay with the bundle's own config rebuilds the same texts. The estimate and the
+  refusal name the actual query step and, once `--step >= rate_window`, point at `--rate-window`
+  rather than `--step`.
 
 A range longer than Prometheus will serve in one request is **chunked into day-sized sub-queries
 and stitched**, deterministically (chunk boundaries fall on the range's own start, never on
 wall-clock "now"), because a backend refusing a 7 d × 5 m request with `max_samples` exceeded is a
 configuration difference between deployments and not a reason to hand back a short bundle.
+Day-sized chunks bound points per series, not samples loaded: a chunk the backend still refuses as
+too large (Prometheus `query.max-samples`, VictoriaMetrics `maxSamplesPerQuery`/
+`maxPointsPerTimeseries`) is **halved on the step grid and retried** until it fits, and every
+successful piece is stitched like any other chunk. The same halving applies to every live range
+query — the forecaster's raw series and `verify-metrics`' coverage probe, which is cluster-wide and
+so the first to hit the limit on a large Prometheus (confirmed live, even with `--no-series`).
+A refused attempt is logged as `too_large`, which is not a failure; only a single-step piece that is
+still too large is.
 
 **Failures are recorded, never rendered as absence.** This is the direct lesson of §3.5's
 `Datastore.Allocate` finding: a `/content` call that returns `200` and an empty list looks exactly
 like an empty storage. Every captured call carries its outcome in the manifest —
-`ok` / `http_error` / `empty` / `refused` / `skipped` — and the bundle additionally ships
+`ok` / `http_error` / `empty` / `refused` / `skipped` / `too_large` — and the bundle additionally ships
 `findings.json`, the verbatim output of `verify-metrics` against the live cluster at capture time.
 (`verify-storages`'s own report needs no separate capture: it is a pure function of the topology
 and config the bundle already carries in `pve/` and `config.yaml`, so `--replay <bundle>
@@ -4638,6 +4655,7 @@ pve-storage-drs -c /etc/pve/drs.yaml collect-testdata [options]
 | `--estimate` | off | Print the query count and payload estimate, then exit without fetching |
 | `--range DURATION` | the §16.2 capture range | Override the range of the series capture |
 | `--step DURATION` | `metrics.step` | Override the series resolution |
+| `--rate-window DURATION` | `metrics.rate_window` | Override the `rate()` window for this capture. Written into the bundle's `config.yaml`, so a replay rebuilds the same query texts |
 | `--no-series` | off | Capture topology, instant queries and findings only. Produces a small bundle that cannot exercise §10's forecasters |
 | `--no-archive` | off | Write the directory only, no tarball |
 | `--salt-file PATH` | `support.salt_path` | Use a different salt file |
