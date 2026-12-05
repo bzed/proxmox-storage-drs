@@ -4733,6 +4733,12 @@ with the real one.
   the live run, and §13 gains a row for it. It is also why the cache key is the anonymized query
   text: the engine under replay reads the anonymized config, generates the anonymized query, and
   hits or misses deterministically — a key computed over the *original* text could only ever miss.
+- **A coarser `--step` bundle replays on its own grid.** `--step` is recorded in `manifest.json`
+  only, so replay discovers it through `RangeStepMismatch`. The coverage probe then counts expected
+  samples on that coarser grid, and the forecaster's raw series holds each coarse value on the
+  `metrics.step` grid (`metrics.hold_to_configured_step()`), so `seasonal_periods` keeps its meaning.
+  Counting coarse points against `metrics.step` read every disk as `step / --step` covered — 33 %
+  for a 15 min capture — and every disk's load fell back to 0 (confirmed on a real 0.1.23 bundle).
 - `state.json` under replay is read from the bundle if present and written nowhere. A replay never
   touches the host's real state.
 - **`vm-pending/<vmid>.json` is the one deliberate exception to the "key miss is loud" rule above.**

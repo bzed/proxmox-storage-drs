@@ -522,3 +522,37 @@ def test_replay_of_a_rate_window_override_bundle_uses_its_own_config(tmp_path: P
     # No BundleError: the coverage probe's text, built from the bundle's own
     # config, matches what the capture stored.
     compute_disk_coverage(prom_client, config.metrics, config.window, now=now)
+
+
+def test_replay_of_a_coarser_step_bundle_measures_full_coverage(tmp_path: Path) -> None:
+    """The c4_2 bundle: captured with --step 30m (900s query step), replayed
+    with the bundle's own metrics.step (300s). Coverage must be 100%, not
+    the 33% that made every disk's load 0."""
+    from tests.unit.test_collect import _prometheus_client_with_range, _too_large_over
+
+    resolved = make_config(tmp_path, window={"lookback": "24h"})
+    options = collect.CaptureOptions(
+        output_dir=str(tmp_path / "bundle"), step_seconds=1800.0, rate_window_seconds=1800.0
+    )
+    bundle = collect.capture_bundle(
+        make_pve_client(),
+        _prometheus_client_with_range(_too_large_over(1e12)),
+        resolved,
+        options,
+        now=CAPTURE_NOW,
+    )
+    bundle_dir = tmp_path / "bundle"
+    collect.write_bundle_dir(bundle_dir, bundle)
+    config = _config_from_bundle(bundle_dir)
+    assert config.metrics.step_seconds == 300.0
+    prom_client = replay.ReplayPrometheusClient(PrometheusConfig(url="unused"), bundle_dir)
+    now = replay.bundle_reference_now(bundle_dir).timestamp()
+    replay_pve = replay.ReplayPveClient(bundle_dir)
+    vmids = sorted({d.vmid for g in build_topology(replay_pve, config).groups for d in g.disks})
+    node_selector = resolve_node_selector(config.metrics, replay_pve.node_names())
+
+    coverage = compute_disk_coverage(
+        prom_client, config.metrics, config.window, selector=node_selector, now=now, vmids=vmids
+    )
+
+    assert coverage and all(value == 1.0 for value in coverage.values())

@@ -1169,3 +1169,21 @@ def test_fetch_raw_quantity_series_splits_a_chunk_the_backend_calls_too_large() 
         (3600.0, 7200.0, 900.0),
     ]
     assert result[DiskKey(vmid=101, device="scsi0")] == ((0.0, 1.0), (3600.0, 1.0))
+
+
+def test_fetch_raw_quantity_series_holds_a_coarser_bundle_step_on_the_configured_grid() -> None:
+    """--replay of a bundle captured at a coarser --step: the forecaster
+    needs `metrics.step`-spaced points, so each 900s value is held on the
+    300s grid instead of being passed through as if it were 300s apart."""
+    metrics = MetricsConfig(rate_window_seconds=1800.0, step_seconds=300.0, labels=MetricLabels())
+    real = range_series(101, "scsi0", [(0.0, 1.0), (900.0, 2.0)])
+    client = _RangeStepMismatchFakeClient(bundle_step=900.0, result=[real])
+
+    result = _fetch_raw_quantity_series(client, metrics, "read_ops", 0.0, 900.0, 300.0, None)
+
+    assert result[DiskKey(vmid=101, device="scsi0")] == (
+        (0.0, 1.0),
+        (300.0, 1.0),
+        (600.0, 1.0),
+        (900.0, 2.0),
+    )

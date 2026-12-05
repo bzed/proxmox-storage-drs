@@ -1126,3 +1126,59 @@ def test_compute_disk_coverage_splits_a_too_large_probe() -> None:
 
     assert len(client.requests) > 1
     assert coverage[DiskKey(vmid=101, device="scsi0")] == 1.0
+
+
+# ------------------------------------------- replay of a coarser --step bundle
+
+
+def test_hold_to_configured_step_holds_each_value_until_the_next_sample() -> None:
+    from proxmox_storage_drs.metrics import hold_to_configured_step
+
+    held = hold_to_configured_step([[0.0, "1"], [900.0, "2"], [1800.0, "3"]], 300.0, 900.0)
+    assert held == [
+        [0.0, "1"],
+        [300.0, "1"],
+        [600.0, "1"],
+        [900.0, "2"],
+        [1200.0, "2"],
+        [1500.0, "2"],
+        [1800.0, "3"],
+    ]
+
+
+def test_hold_to_configured_step_never_fills_a_gap_past_the_next_sample() -> None:
+    """A missing sample stays missing beyond one coarse step: holding is
+    bounded by the step ratio, so coverage gaps are not papered over."""
+    from proxmox_storage_drs.metrics import hold_to_configured_step
+
+    held = hold_to_configured_step([[0.0, "1"], [2700.0, "2"]], 300.0, 900.0)
+    assert [ts for ts, _v in held] == [0.0, 300.0, 600.0, 2700.0]
+
+
+def test_hold_to_configured_step_is_a_copy_when_not_coarser() -> None:
+    from proxmox_storage_drs.metrics import hold_to_configured_step
+
+    points = [[0.0, "1"], [300.0, "2"]]
+    assert hold_to_configured_step(points, 300.0, 300.0) == points
+    assert hold_to_configured_step(points, 300.0, 150.0) == points
+
+
+def test_compute_disk_coverage_counts_a_coarser_bundle_step_on_its_own_grid() -> None:
+    """A bundle captured with `collect-testdata --step 30m` holds 900s
+    points, replayed against `metrics.step: 300`. Full data over the
+    lookback is full coverage -- not 33%, which made every disk fall back
+    to load 0."""
+    metrics = MetricsConfig(rate_window_seconds=1800.0, step_seconds=300.0, labels=MetricLabels())
+    window = WindowConfig(lookback_seconds=7200.0, quantile=0.95, min_coverage=0.8)
+    coarse = [
+        {
+            "metric": {"vmid": "101", "instance": "scsi0"},
+            "values": [[i * 900.0, "1"] for i in range(9)],
+        }
+    ]
+    client = _StepAwareFakeClient(working_step=900.0, result=coarse)
+
+    coverage = compute_disk_coverage(client, metrics, window, now=7200.0)
+
+    assert client.requested_steps == [300.0, 900.0]
+    assert coverage[DiskKey(vmid=101, device="scsi0")] == 1.0
