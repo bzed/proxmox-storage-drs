@@ -130,7 +130,9 @@ def test_section_14_5_two_move_plan_is_accepted_at_ratio_8640() -> None:
     )
     assert benefit == pytest.approx(226490984.0, rel=1e-6)  # plan: "~2.26e8"
 
-    result = evaluate_plan_payback(costs, benefit, SECTION_14_5_MIGRATION.payback_ratio, 0, 0)
+    result = evaluate_plan_payback(
+        costs, benefit, SECTION_14_5_MIGRATION.payback_ratio, 0, 0, cleared_storage_ids=frozenset()
+    )
 
     assert result.total_cost_load_seconds == pytest.approx(26214.4, abs=0.1)
     assert result.ratio == pytest.approx(8640.0, abs=1.0)
@@ -154,7 +156,9 @@ def test_section_14_5_archive_disk_fails_payback_at_ratio_7_5() -> None:
     benefit = compute_benefit_load_seconds(1.0, 0.01, 0.0, 0.5, 0.0, 0.0, 31_536_000.0)
     assert benefit == pytest.approx(315360.0)
 
-    result = evaluate_plan_payback([cost], benefit, SECTION_14_5_MIGRATION.payback_ratio, 0, 0)
+    result = evaluate_plan_payback(
+        [cost], benefit, SECTION_14_5_MIGRATION.payback_ratio, 0, 0, cleared_storage_ids=frozenset()
+    )
 
     assert result.ratio == pytest.approx(7.5, abs=0.05)
     assert not result.aggregate_ok
@@ -350,6 +354,7 @@ def test_an_all_tiny_plan_passes_the_aggregate_test_unconditionally() -> None:
         payback_ratio=10.0,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert noise.total_cost_load_seconds == 0.0
     assert noise.ratio == float("inf")
@@ -362,6 +367,7 @@ def test_an_all_tiny_plan_passes_the_aggregate_test_unconditionally() -> None:
         payback_ratio=10.0,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert nothing.aggregate_ok and nothing.accepted
 
@@ -372,6 +378,7 @@ def test_an_all_tiny_plan_passes_the_aggregate_test_unconditionally() -> None:
         payback_ratio=10.0,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert not worse.aggregate_ok and not worse.accepted
 
@@ -399,6 +406,7 @@ def test_move_exceeding_max_single_move_duration_is_flagged_and_rejects_the_plan
         payback_ratio=10.0,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert result.aggregate_ok  # the aggregate ratio alone would pass
     assert result.rejected_moves == ("101:scsi0",)
@@ -453,6 +461,7 @@ def test_zero_cost_plan_has_infinite_ratio_and_is_accepted_if_benefit_is_nonnega
         payback_ratio=10.0,
         current_shortfall_bytes=0,
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset(),
     )
     assert result.total_cost_load_seconds == 0.0
     assert result.ratio == float("inf")
@@ -481,12 +490,55 @@ def test_repair_outcome_trigger_exempts_a_plan_that_reduces_the_shortfall() -> N
         payback_ratio=10.0,
         current_shortfall_bytes=round(1.0 * TIB),
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset({"san-a"}),
     )
 
     assert result.total_cost_load_seconds > 0  # a real cost, not a free move
     assert result.repair_exempt
     assert result.aggregate_ok
     assert result.accepted
+
+
+def test_shortfall_reduction_without_a_cleared_storage_is_not_exempt() -> None:
+    """A plan that only trims a shortfall that no plan can clear (real bundle: a 6.84 TiB disk
+    needing 22.23 TiB on a 20 TiB storage) gets no exemption and fails on its economics."""
+    source = no_saferemove_storage("san-a")
+    cost = compute_move_cost(
+        move("101:scsi0", "san-a", "san-b", 3.0), source, SECTION_14_5_MIGRATION
+    )
+
+    result = evaluate_plan_payback(
+        [cost],
+        benefit_load_seconds=-1.0,
+        payback_ratio=10.0,
+        current_shortfall_bytes=round(7.44 * TIB),
+        final_shortfall_bytes=round(6.81 * TIB),
+        cleared_storage_ids=frozenset(),
+    )
+
+    assert result.repair_exempt is False
+    assert result.aggregate_ok is False
+    assert result.cleared_storage_ids == ()
+
+
+def test_a_cleared_storage_makes_the_plan_exempt() -> None:
+    source = no_saferemove_storage("san-a")
+    cost = compute_move_cost(
+        move("101:scsi0", "san-a", "san-b", 3.0), source, SECTION_14_5_MIGRATION
+    )
+
+    result = evaluate_plan_payback(
+        [cost],
+        benefit_load_seconds=-1.0,
+        payback_ratio=10.0,
+        current_shortfall_bytes=round(7.44 * TIB),
+        final_shortfall_bytes=round(6.81 * TIB),
+        cleared_storage_ids=frozenset({"a"}),
+    )
+
+    assert result.repair_exempt is True
+    assert result.aggregate_ok is True
+    assert result.cleared_storage_ids == ("a",)
 
 
 def test_no_shortfall_reduction_gets_no_exemption() -> None:
@@ -504,6 +556,7 @@ def test_no_shortfall_reduction_gets_no_exemption() -> None:
         payback_ratio=10.0,
         current_shortfall_bytes=round(1.0 * TIB),
         final_shortfall_bytes=round(1.0 * TIB),
+        cleared_storage_ids=frozenset(),
     )
 
     assert not result.repair_exempt
@@ -544,6 +597,7 @@ def test_repair_exempt_plan_still_blocked_by_the_hard_duration_rule() -> None:
         payback_ratio=10.0,
         current_shortfall_bytes=round(1.0 * TIB),
         final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset({"san-a"}),
     )
 
     assert result.repair_exempt
@@ -579,7 +633,9 @@ def test_negative_benefit_is_never_accepted() -> None:
     migration = MigrationConfig(bwlimit_bytes_per_sec=200 * MIB)
     cost = compute_move_cost(m, source, migration)
 
-    result = evaluate_plan_payback([cost], benefit, migration.payback_ratio, 0, 0)
+    result = evaluate_plan_payback(
+        [cost], benefit, migration.payback_ratio, 0, 0, cleared_storage_ids=frozenset()
+    )
     assert not result.aggregate_ok
     assert not result.accepted
 
@@ -683,7 +739,9 @@ def test_all_tiny_disk_plan_accepts_on_affinity_benefit_alone() -> None:
     )
     assert benefit > 0
 
-    result = evaluate_plan_payback(costs, benefit, migration.payback_ratio, 0, 0)
+    result = evaluate_plan_payback(
+        costs, benefit, migration.payback_ratio, 0, 0, cleared_storage_ids=frozenset()
+    )
     assert result.total_cost_load_seconds == 0.0
     assert result.ratio == float("inf")
     assert result.aggregate_ok
@@ -868,7 +926,12 @@ def test_a_redundant_repair_plan_is_exempt_with_no_marked_move() -> None:
 
     costs = [compute_move_cost(m, group.storages[0], SECTION_14_5_MIGRATION) for m in moves]
     result = evaluate_plan_payback(
-        costs, 0.0, 10.0, current_shortfall_bytes=2 * TIB, final_shortfall_bytes=0
+        costs,
+        0.0,
+        10.0,
+        current_shortfall_bytes=2 * TIB,
+        final_shortfall_bytes=0,
+        cleared_storage_ids=frozenset({"san-a"}),
     )
     assert result.repair_exempt
     assert result.aggregate_ok

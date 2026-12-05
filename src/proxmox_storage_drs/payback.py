@@ -99,6 +99,8 @@ class PaybackResult:
     repair_exempt: bool = False
     reserve_shortfall_bytes_before: int = 0
     reserve_shortfall_bytes_after: int = 0
+    # Sorted ids of the storages the plan brings from short to r_s = 0 (the repair trigger).
+    cleared_storage_ids: tuple[str, ...] = ()
 
     @property
     def total_cost_load_seconds(self) -> float:
@@ -356,16 +358,26 @@ def evaluate_plan_payback(
     payback_ratio: float,
     current_shortfall_bytes: int,
     final_shortfall_bytes: int,
+    *,
+    cleared_storage_ids: frozenset[str],
 ) -> PaybackResult:
     """Section 7.3: the aggregate acceptance test over a whole plan, plus
     the hard per-move ``max_single_move_duration`` rule.
 
     **A plan that repairs is exempt from the aggregate test.** The
-    trigger is the plan's *outcome*, not any one move's own flag:
+    trigger is the plan's *outcome*, not any one move's own flag: the
+    plan *clears* at least one storage (``cleared_storage_ids`` is not
+    empty: a storage that is short today ends at ``r_s = 0``, see
+    :func:`~proxmox_storage_drs.reserve.cleared_storage_ids`), and
     ``final_shortfall_bytes`` (``Sum r_s`` of the plan's executed
     endpoint -- :func:`executed_assignment`, after the hard per-move
-    rules have taken their moves out) strictly below
-    ``current_shortfall_bytes`` (``Sum r_s`` today). Section 7's whole
+    rules have taken their moves out) is strictly below
+    ``current_shortfall_bytes`` (``Sum r_s`` today). A shortfall that no
+    plan can clear is permanent. A plan that only trims it would be
+    exempt on every run for ever, and payback would never apply to that
+    group again (real bundle: a 6.84 TiB disk with a reserve factor of
+    2.25 needs 22.23 TiB on one 20 TiB storage; a 200 GiB trim exempted a
+    60-move plan with a payback ratio of -58). Section 7's whole
     premise is weighing a move's cost against the *balance* benefit it
     buys -- but a plan that leaves the group with less reserve/free-space
     shortfall than it found is not optional in the way a balance-driven
@@ -427,7 +439,7 @@ def evaluate_plan_payback(
     magic number."""
     move_costs = tuple(move_costs)
     total_cost = sum(mc.cost_load_seconds for mc in move_costs)
-    repair_exempt = final_shortfall_bytes < current_shortfall_bytes
+    repair_exempt = bool(cleared_storage_ids) and final_shortfall_bytes < current_shortfall_bytes
     aggregate_ok = repair_exempt or benefit_load_seconds >= payback_ratio * total_cost
     rejected = tuple(mc.disk_key for mc in move_costs if mc.exceeds_max_duration)
     return PaybackResult(
@@ -438,4 +450,5 @@ def evaluate_plan_payback(
         repair_exempt=repair_exempt,
         reserve_shortfall_bytes_before=current_shortfall_bytes,
         reserve_shortfall_bytes_after=final_shortfall_bytes,
+        cleared_storage_ids=tuple(sorted(cleared_storage_ids)),
     )
