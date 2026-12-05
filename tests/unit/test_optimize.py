@@ -947,7 +947,7 @@ def test_stage_one_b_picks_the_fewest_moves_among_minimum_shortfall_placements(
 def test_stage_two_is_warm_started_from_stage_one_b(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stage 2 starts from stage 1b's answer, and 1b from 1a's: without that
     incumbent CBC found no integer solution within 60 s on a 545-disk group.
-    Stage 1a itself runs cold and at gapRel 0 -- it is the proof."""
+    Stage 1a runs cold and at gapRel 0 -- it is the proof."""
     group = section_14_group()
     seen = _instrumented_cbc(monkeypatch)
     _solve(group, section_14_loads(), DEFAULT_OBJECTIVE, "cbc")
@@ -1013,3 +1013,61 @@ def test_no_movable_disks_is_trivially_optimal_and_proven(backend: str) -> None:
     )
     result = _solve(group, {"101:scsi0": 1.0}, DEFAULT_OBJECTIVE, backend)
     assert (result.status, result.reserve_proven) == ("optimal", True)
+
+
+@pytest.mark.skipif(not cbc_available(), reason="pulp not installed")
+@pytest.mark.parametrize("start_found", [True, False])
+def test_stage_one_a_reruns_from_todays_placement_when_it_found_nothing(
+    monkeypatch: pytest.MonkeyPatch, start_found: bool
+) -> None:
+    """A cold stage 1a that ends "Not Solved" runs again from today's
+    placement -- always valid for stage 1 -- built by one solve with every x
+    fixed to today's value. Without that start the group has no plan."""
+    import pulp
+
+    from proxmox_storage_drs import optimize
+
+    group = section_14_group()
+    real_constraints = optimize._cbc_feasibility_constraints
+    real_solve = optimize._pulp_solve
+    xs: list[Any] = []
+    calls: list[Any] = []
+    starts: list[Any] = []
+
+    def constraints(*args: Any, **kwargs: Any) -> Any:
+        out = real_constraints(*args, **kwargs)
+        xs.append(out[0])
+        return out
+
+    def pulp_solve(pulp_mod: Any, prob: Any, cmd: Any, probing: bool = False) -> Any:
+        calls.append(cmd)
+        starts.append({k: v.value() for k, v in xs[0].items()})
+        if len(calls) == 1:  # the cold stage 1a: no solution in time
+            prob.sol_status = pulp.LpSolutionNoSolutionFound
+            return pulp.LpStatusNotSolved
+        out = real_solve(pulp_mod, prob, cmd, probing)
+        if len(calls) == 2 and not start_found:
+            prob.sol_status = pulp.LpSolutionNoSolutionFound
+        return out
+
+    monkeypatch.setattr(optimize, "_cbc_feasibility_constraints", constraints)
+    monkeypatch.setattr(optimize, "_pulp_solve", pulp_solve)
+    result = optimize.solve(
+        group, section_14_loads(), DEFAULT_OBJECTIVE, "cbc", time_limit_seconds=10.0, mip_gap=0.0
+    )
+    if not start_found:
+        # No start, so no re-run: stage 1a's "Not Solved" stands.
+        assert result is None and len(calls) == 2
+        return
+    assert result is not None and len(calls) == 5
+    fixed_cmd, rescue_cmd = calls[1], calls[2]
+    assert not fixed_cmd.optionsDict.get("warmStart")
+    assert rescue_cmd.optionsDict.get("warmStart")
+    today = {
+        (d.key, s.id): float(d.current_storage == s.id) for d in group.disks for s in group.storages
+    }
+    assert {k: round(v) for k, v in starts[2].items()} == {k: today[k] for k in xs[0]}
+    # The bounds the fixed solve set are restored: the rescue can move disks.
+    assert all(v.lowBound == 0 and v.upBound == 1 for v in xs[0].values())
+    assert result.reserve_proven
+    assert not result.breakdown.reserve_statuses["san-a"].violated

@@ -3908,10 +3908,13 @@ def test_solve_group_uses_the_milp_result_when_available(
     assert outcome.assignment == {"101:scsi0": "san-b"}
 
 
-def test_solve_group_auto_cascades_cbc_then_heuristic(
+def test_solve_group_auto_selects_the_heuristic_without_pulp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """No pulp: `auto` chooses the heuristic. That is backend selection, so
+    the default `solver.fallback: none` does not stop the run."""
     resolved = _resolved_config(tmp_path)  # solver.backend defaults to "auto"
+    assert resolved.config.solver.fallback == "none"
     group = _one_disk_group()
     loads = {"101:scsi0": 1.0}
     calls: list[str] = []
@@ -3921,6 +3924,7 @@ def test_solve_group_auto_cascades_cbc_then_heuristic(
         return None
 
     monkeypatch.setattr("proxmox_storage_drs.cli.optimize.solve", fake_solve)
+    monkeypatch.setattr("proxmox_storage_drs.cli.optimize.cbc_available", lambda: False)
 
     outcome = cli._solve_group(group, loads, resolved, frozenset())
 
@@ -3945,20 +3949,44 @@ def test_solve_group_never_calls_optimize_when_backend_is_heuristic(
     assert outcome.backend == "heuristic"
 
 
-def test_solve_group_warns_when_an_explicit_backend_falls_back(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("backend", ["auto", "cbc"])
+def test_solve_group_warns_when_cbc_fails_and_fallback_is_heuristic(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, backend: str
 ) -> None:
     import logging
 
-    resolved = _resolved_config(tmp_path, solver={"backend": "cbc"})
+    resolved = _resolved_config(tmp_path, solver={"backend": backend, "fallback": "heuristic"})
     group = _one_disk_group()
     monkeypatch.setattr("proxmox_storage_drs.cli.optimize.solve", lambda *a, **k: None)
+    monkeypatch.setattr("proxmox_storage_drs.cli.optimize.cbc_available", lambda: True)
 
     with caplog.at_level(logging.WARNING):
         outcome = cli._solve_group(group, {"101:scsi0": 1.0}, resolved, frozenset())
 
     assert outcome.backend == "heuristic"
     assert any("falling back to the heuristic" in r.message for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("backend", "pulp_present"), [("auto", True), ("cbc", True), ("cbc", False)]
+)
+def test_solve_group_fails_when_cbc_fails_under_the_default_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, pulp_present: bool
+) -> None:
+    """`solver.fallback: none` (the default): a CBC that was selected or
+    named and produced no plan stops the run -- the heuristic never runs."""
+    from proxmox_storage_drs.exceptions import SolverError
+
+    resolved = _resolved_config(tmp_path, solver={"backend": backend})
+    monkeypatch.setattr("proxmox_storage_drs.cli.optimize.solve", lambda *a, **k: None)
+    monkeypatch.setattr("proxmox_storage_drs.cli.optimize.cbc_available", lambda: pulp_present)
+
+    def fail_heuristic(*args: object, **kwargs: object) -> None:
+        raise AssertionError("solver.fallback=none must never run the heuristic")
+
+    monkeypatch.setattr("proxmox_storage_drs.cli.run_heuristic", fail_heuristic)
+    with pytest.raises(SolverError, match="solver.fallback: heuristic"):
+        cli._solve_group(_one_disk_group(), {"101:scsi0": 1.0}, resolved, frozenset())
 
 
 def test_plan_human_output_shows_the_solver_line(
@@ -3975,6 +4003,18 @@ def test_plan_human_output_shows_the_solver_line(
     assert cli.main(["-c", str(path), "plan"]) == 0
     out = capsys.readouterr().out
     assert "solver: heuristic" in out
+
+
+def test_plan_exits_1_when_cbc_produces_no_plan_and_fallback_is_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_plan_deps(monkeypatch, _repairable_sample_topology(), _sample_group_load())
+    monkeypatch.setattr("proxmox_storage_drs.cli.optimize.solve", lambda *a, **k: None)
+    path = write_config(tmp_path, solver={"backend": "cbc"})
+    assert cli.main(["-c", str(path), "plan"]) == 1
+    captured = capsys.readouterr()
+    assert "CBC produced no plan" in captured.err
+    assert "solver: heuristic" not in captured.out
 
 
 def test_plan_json_output_includes_the_solver_backend_and_status(
@@ -4478,7 +4518,7 @@ def test_solve_group_tells_optimize_whether_it_is_probing(
 
     for backend, expected in (("auto", True), ("cbc", False)):
         seen.clear()
-        resolved = _resolved_config(tmp_path, solver={"backend": backend})
+        resolved = _resolved_config(tmp_path, solver={"backend": backend, "fallback": "heuristic"})
         cli._solve_group(group, loads, resolved, frozenset())
         assert seen, f"optimize.solve() was never called for backend {backend!r}"
         assert all(probing is expected for probing in seen), backend

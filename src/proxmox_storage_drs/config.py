@@ -533,12 +533,19 @@ class SolverConfig:
       optimality gap at which the MILP stops.
     - ``heuristic_iterations`` (``solver.heuristic_iterations``, integer above 0,
       default 5000): iteration limit of the heuristic.
+    - ``fallback`` (``solver.fallback``, ``"none"`` or ``"heuristic"``, default
+      ``"none"``): what happens when CBC is installed (or explicitly configured)
+      but produces no plan for a group. ``none`` ends the run with an error;
+      ``heuristic`` plans the group with the heuristic instead. ``auto`` on a host
+      without pulp selects the heuristic either way: that is the backend choice,
+      not a fallback. See IMPLEMENTATION_PLAN.md section 5.5.
     """
 
     backend: str = "auto"
     time_limit_seconds: float = 60.0
     mip_gap: float = 0.02
     heuristic_iterations: int = 5000
+    fallback: str = "none"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1121,6 +1128,7 @@ def _build_config(raw: dict[str, Any], environ: Mapping[str, str]) -> Config:
         time_limit_seconds=parse_duration_seconds(solver_raw.get("time_limit_seconds", 60)),
         mip_gap=solver_raw.get("mip_gap", 0.02),
         heuristic_iterations=solver_raw.get("heuristic_iterations", 5000),
+        fallback=solver_raw.get("fallback", "none"),
     )
 
     exec_raw = raw.get("execution", {})

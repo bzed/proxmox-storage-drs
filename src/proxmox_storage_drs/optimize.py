@@ -236,11 +236,17 @@ def _pulp_solve(pulp: Any, prob: Any, solver_cmd: Any, probing: bool = False) ->
     S-01). Matches this module's own contract (see the module
     docstring): a backend that cannot produce a plan returns ``None``,
     never an exception, so `cli.py`'s fallback cascade -- not a
-    traceback -- is what an operator sees."""
+    traceback -- is what an operator sees.
+
+    Always a WARNING, ``probing`` or not: pulp *is* importable here, so
+    under ``solver.backend: auto`` CBC was selected, and a CBC that then
+    cannot run is a failure the operator must see -- with the default
+    ``solver.fallback: none`` it is the reason the run stops. ``probing``
+    stays in the signature for the callers' uniformity."""
     try:
         return int(prob.solve(solver_cmd))
     except pulp.PulpSolverError as exc:
-        _log_backend_unavailable("cbc", f"the CBC solver itself failed: {exc}", probing)
+        _log_backend_unavailable("cbc", f"the CBC solver itself failed: {exc}", probing=False)
         return None
 
 
@@ -742,6 +748,77 @@ def _objective_with_offset_as_variable(pulp: Any, objective_expr: Any) -> Any:
     return objective_expr + offset * one
 
 
+def _current_placement_start(
+    pulp: Any,
+    prob1: Any,
+    x1: dict[Any, Any],
+    current_storage_of: Mapping[str, str],
+    time_limit_seconds: float,
+    probing: bool,
+) -> bool:
+    """The rescue start for stage 1a: today's placement, as a complete set
+    of variable values left on ``prob1`` (section 5.5). Returns whether it
+    produced one. Used only after a cold stage 1a ended "Not Solved".
+
+    Today's placement satisfies every stage 1 constraint (staying put is
+    never forbidden, and `r_s` has no upper bound), so with it CBC holds a
+    solution from the start and the re-run of stage 1a cannot end "Not
+    Solved" again. CBC does not complete a start that gives only the placement
+    (measured: "mipstart values could not be used to build a solution"),
+    so this solves ``prob1`` once with every x fixed to today's value --
+    trivial, since no placement is left to choose -- and the solve's own
+    y/z/r values complete the start. The bounds are restored afterwards.
+    A start never weakens stage 1a's proof: it is a solution to beat, not
+    a bound."""
+    saved = {key: (v.lowBound, v.upBound) for key, v in x1.items()}
+    for (disk_key, storage_id), variable in x1.items():
+        value = 1 if current_storage_of[disk_key] == storage_id else 0
+        variable.lowBound = variable.upBound = value
+    cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=0.0)
+    try:
+        status = _pulp_solve(pulp, prob1, cmd, probing)
+    finally:
+        for key, (low, up) in saved.items():
+            x1[key].lowBound, x1[key].upBound = low, up
+    found = status is not None and prob1.sol_status in (
+        pulp.LpSolutionOptimal,
+        pulp.LpSolutionIntegerFeasible,
+    )
+    if not found:
+        for variable in prob1.variables():
+            variable.varValue = None  # setInitialValue(None) trips bound checks on pulp 3
+    return found
+
+
+def _solve_stage_1a(
+    pulp: Any,
+    prob1: Any,
+    x1: dict[Any, Any],
+    stage1_solver_cmd: Any,
+    current_storage_of: Mapping[str, str],
+    time_limit_seconds: float,
+    probing: bool,
+) -> int | None:
+    """Stage 1a: minimize ``Σ r_s`` cold, and when that ends "Not Solved"
+    -- no solution at all within the time limit -- once more from today's
+    placement, which is always valid (`_current_placement_start()`).
+    Returns PuLP's status code, or ``None`` when CBC could not run.
+
+    Only a rescue, never the first try: a cold stage 1a proved the
+    168-variable corpus group in 0.2 s, and the same group warm-started
+    stalled at the 60 s limit, unproven. See IMPLEMENTATION_PLAN.md
+    section 5.5."""
+    status = _pulp_solve(pulp, prob1, stage1_solver_cmd, probing)
+    if status is None or pulp.LpStatus[status] != "Not Solved":
+        return status
+    if not _current_placement_start(
+        pulp, prob1, x1, current_storage_of, time_limit_seconds, probing
+    ):
+        return status
+    rescue_cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=0.0, warmStart=True)
+    return _pulp_solve(pulp, prob1, rescue_cmd, probing)
+
+
 def _fewest_moves_start(
     pulp: Any,
     prob1: Any,
@@ -777,7 +854,9 @@ def _fewest_moves_start(
         )
     )
     for variable in prob1.variables():
-        variable.setInitialValue(stage1_values.get(variable.name))
+        value = stage1_values.get(variable.name)
+        if value is not None:
+            variable.setInitialValue(value)
     cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=mip_gap, warmStart=True)
     status = _pulp_solve(pulp, prob1, cmd, probing)
     if status is None or prob1.sol_status not in (
@@ -827,6 +906,7 @@ def _solve_cbc(
     # COIN_CMD, not the older PULP_CBC_CMD alias PuLP now deprecates -- same
     # CBC binary, same keyword arguments.
     stage1_solver_cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=0.0)
+    current_storage_of = {d.key: d.current_storage for d in movable}
 
     prob1 = pulp.LpProblem("stage1_reserve", pulp.LpMinimize)
     x1, _y1, _z1, slack1 = _cbc_feasibility_constraints(
@@ -841,7 +921,9 @@ def _solve_cbc(
         tiny_disk_bytes,
     )
     prob1 += pulp.lpSum(slack1.values())
-    status1 = _pulp_solve(pulp, prob1, stage1_solver_cmd, probing)
+    status1 = _solve_stage_1a(
+        pulp, prob1, x1, stage1_solver_cmd, current_storage_of, time_limit_seconds, probing
+    )
     if status1 is None:
         return None
     if pulp.LpStatus[status1] not in ("Optimal",):

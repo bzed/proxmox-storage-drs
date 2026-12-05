@@ -347,6 +347,10 @@ solver:
   time_limit_seconds: 60
   mip_gap: 0.02
   heuristic_iterations: 5000
+  # What happens when CBC is installed but gives no plan for a group.
+  # none: the run stops with an error and exit code 1. No disk moves.
+  # heuristic: the heuristic plans the group. Its plans often move more disks.
+  fallback: none         # none | heuristic
 
 # ----------------------------------------------------------------- execution
 execution:
