@@ -1,3 +1,33 @@
+pve-storage-drs (0.1.23) trixie; urgency=medium
+
+  * A reserve or free-space shortfall that the plan cannot clear no longer
+    moves disks. Before, such a shortfall opened the gate on every run, and
+    any plan that made it a little smaller was exempt from the payback test.
+    On a full cluster this moved the same VM between storages again and
+    again. Now a plan counts as a repair only when it brings at least one
+    short storage to zero shortfall. Otherwise the normal gates and the
+    payback test decide, and no plan may make a shortfall larger.
+    UPGRADE NOTE: a group with a permanent shortfall now often shows
+    "this run's plan clears none of it" and moves nothing. The shortfall
+    stays in the report and in the status file.
+  * The unfixable-shortfall report names each disk that fits on no storage
+    together with its own snapshot reserve and free-space requirement, with
+    the space it needs and the largest space available. plan --json carries
+    the same data as unfixable_shortfall.disks_fitting_nowhere, and the gate
+    object carries unfixable_reserve_storages.
+  * A Prometheus range query that the server refuses as too large ("too
+    many samples", maxSamplesPerQuery, maxPointsPerTimeseries, "exceeded
+    maximum resolution") is now split into smaller time ranges and retried.
+    This fixes verify-metrics, plan and collect-testdata --no-series on a
+    large Prometheus.
+  * collect-testdata has a new option --rate-window. It sets
+    metrics.rate_window for one capture and records the value in the bundle
+    config.yaml. --estimate now shows the query step and the rate window,
+    and the refusal message names --rate-window when a larger --step cannot
+    make the capture smaller.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sat, 05 Dec 2026 12:54:51 +0100
+
 pve-storage-drs (0.1.22) trixie; urgency=medium
 
   * exclude.storages now takes effect. It was accepted and ignored: plans
