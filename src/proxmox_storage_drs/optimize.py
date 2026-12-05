@@ -742,6 +742,52 @@ def _objective_with_offset_as_variable(pulp: Any, objective_expr: Any) -> Any:
     return objective_expr + offset * one
 
 
+def _fewest_moves_start(
+    pulp: Any,
+    prob1: Any,
+    x1: dict[Any, Any],
+    slack1: dict[Any, Any],
+    movable: tuple[Disk, ...],
+    min_slack_mib: int,
+    time_limit_seconds: float,
+    mip_gap: float,
+    probing: bool,
+) -> dict[str, float | None]:
+    """Stage 1b: among the placements with stage 1's minimum shortfall, the
+    one with the fewest moves, as ``{variable name: value}`` -- stage 2's
+    warm start (section 5.5). Re-solves ``prob1`` in place with
+    ``Σ r_s <= min_slack_mib`` and a move-count objective, warm-started
+    from stage 1's own answer.
+
+    Only a starting point, never a proof: any incumbent will do, so it runs
+    at ``mip_gap`` and ``time_limit_seconds``. When it finds nothing, stage
+    1's own placement is returned instead -- also feasible for stage 2,
+    just further from today's (492 moves on a real 545-disk group, against
+    4 for this one).
+
+    A separate solve rather than a tie-break term weighted under ``Σ r_s``
+    in stage 1 itself: the weighted form stopped CBC from proving stage 1
+    on a 168-variable corpus group within 60 s, and stage 1's proof is
+    what "no placement closes this shortfall" rests on."""
+    stage1_values = {v.name: v.value() for v in prob1.variables()}
+    prob1 += pulp.lpSum(slack1.values()) <= min_slack_mib
+    prob1.setObjective(
+        pulp.lpSum(
+            1 - x1[d.key, d.current_storage] for d in movable if (d.key, d.current_storage) in x1
+        )
+    )
+    for variable in prob1.variables():
+        variable.setInitialValue(stage1_values.get(variable.name))
+    cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=mip_gap, warmStart=True)
+    status = _pulp_solve(pulp, prob1, cmd, probing)
+    if status is None or prob1.sol_status not in (
+        pulp.LpSolutionOptimal,
+        pulp.LpSolutionIntegerFeasible,
+    ):
+        return stage1_values
+    return {v.name: v.value() for v in prob1.variables()}
+
+
 def _solve_cbc(
     group: Group,
     movable: tuple[Disk, ...],
@@ -794,19 +840,7 @@ def _solve_cbc(
         cooldown_storages,
         tiny_disk_bytes,
     )
-    # Lexicographic within stage 1: each MiB of shortfall outweighs every
-    # possible move together (weight len(movable) + 1 against at most
-    # len(movable) moves), so the minimum shortfall is unchanged and, among
-    # the placements that reach it, the one with the fewest moves wins.
-    # Two reasons, both measured on a 545-disk group: a pure feasibility
-    # objective is wildly degenerate and CBC needed 21 s to prove it, the
-    # tie-break closes it in 2 s; and stage 1's answer is stage 2's warm
-    # start below, where an arbitrary minimum-shortfall placement (492
-    # moves) is a far worse first incumbent than a near-current one.
-    moves1 = pulp.lpSum(
-        1 - x1[d.key, d.current_storage] for d in movable if (d.key, d.current_storage) in x1
-    )
-    prob1 += (len(movable) + 1) * pulp.lpSum(slack1.values()) + moves1
+    prob1 += pulp.lpSum(slack1.values())
     status1 = _pulp_solve(pulp, prob1, stage1_solver_cmd, probing)
     if status1 is None:
         return None
@@ -819,6 +853,9 @@ def _solve_cbc(
     # `LpStatus` "Optimal" also covers "stopped on the time limit holding an
     # incumbent"; only `sol_status` tells the two apart (PuLP >= 2.1).
     reserve_proven = prob1.sol_status == pulp.LpSolutionOptimal
+    start_values = _fewest_moves_start(
+        pulp, prob1, x1, slack1, movable, min_slack_mib, time_limit_seconds, mip_gap, probing
+    )
 
     prob2 = pulp.LpProblem("stage2_objective", pulp.LpMinimize)
     x2, y2, _z2, slack2 = _cbc_feasibility_constraints(
@@ -854,15 +891,14 @@ def _solve_cbc(
         tiny_disk_bytes,
     )
     prob2 += _objective_with_offset_as_variable(pulp, pulp.lpSum(terms))
-    # Warm start: stage 1's answer already meets stage 2's reserve bound (it
-    # *is* the minimum), so CBC gets it as its first incumbent. Without
-    # one, CBC found no integer solution at all within 60 s on a 545-disk
-    # group and the run fell back to the far slower heuristic. Only the
-    # x/y/z/slack variables share names between the two models; stage 2's
-    # own auxiliaries start unset and CBC completes them.
-    stage1_values = {v.name: v.value() for v in prob1.variables()}
+    # Warm start: the stage 1 placement already meets stage 2's reserve
+    # bound (it *is* the minimum), so CBC gets it as its first incumbent.
+    # Without one, CBC found no integer solution at all within 60 s on a
+    # 545-disk group and the run fell back to the far slower heuristic.
+    # Only the x/y/z/slack variables share names between the two models;
+    # stage 2's own auxiliaries start unset and CBC completes them.
     for variable in prob2.variables():
-        value = stage1_values.get(variable.name)
+        value = start_values.get(variable.name)
         if value is not None:
             variable.setInitialValue(value)
     solver_cmd = pulp.COIN_CMD(msg=0, timeLimit=time_limit_seconds, gapRel=mip_gap, warmStart=True)

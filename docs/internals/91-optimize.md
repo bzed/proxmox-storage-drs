@@ -98,6 +98,56 @@ constraints with `r_s` large enough. Stage 2 is feasible by construction
 once its bound is exact. An `Infeasible` from either stage is a modelling
 bug, not something more time would fix.
 
+**Stage 1b finds the fewest moves.** After stage 1 (here "1a") proves
+the minimum `Σ r_s`, `_fewest_moves_start()` solves the same model a
+second time. It adds `Σ r_s ≤ min Σ r_s` as a constraint. The new
+objective counts the moves: `1 − x_{d,σ₀(d)}` per movable disk. CBC
+starts from the 1a placement (`warmStart=True`) and uses
+`solver.mip_gap` and `solver.time_limit_seconds`. Stage 1b proves
+nothing. Its only output is a placement with the minimum shortfall and
+few moves. When 1b finds no solution, the function returns the 1a
+placement instead.
+
+A tie-break term inside stage 1a would be simpler. The tool used one for
+a short time: `(n + 1)·Σ r_s + moves`. On the 545-disk group it made
+stage 1a faster (2 s instead of 21 s). On a 168-variable corpus group,
+however, CBC could not prove the weighted stage 1 within 60 s. The proof
+of stage 1a is what the "no assignment can close it" claim needs. So 1a
+keeps its plain `Σ r_s` objective.
+
+**Stage 2 starts from the stage 1b placement.** `_solve_cbc()` copies
+every 1b variable value onto the stage 2 variable of the same name
+(`setInitialValue()`). It then calls CBC with `warmStart=True`. Only the
+`x`, `y`, `z` and slack variables exist in both models. CBC completes
+the stage 2 auxiliaries itself. The 1b placement satisfies stage 2's
+bound by construction, so CBC holds a feasible plan from its first
+second. Without that start, stage 2 on the 545-disk group found no
+integer solution in 60 s, nor in 180 s. The group then fell back to the
+heuristic, which is very slow at that size. With the start, stage 2 had
+a 4-move incumbent within seconds. Stage 1b matters here: the 1a
+placement alone moved 492 disks, and it was a poor start. On that
+group, 1a took 21.8 s, 1b 0.6 s and stage 2 its full 60 s: 82 s in total.
+A CBC solve can take up to three times `solver.time_limit_seconds`.
+
+**A longer time limit does not help on such a group.** After 120 s, CBC
+still had an incumbent of 39.1 against a lower bound of 14.4. The bound
+did not move after the root node. The 60, 120 and 180 s runs returned the
+same 4-move plan. `solver.time_limit_seconds` stays at 60 s.
+
+**`status` and `reserve_proven` come from `sol_status`.** PuLP sets
+`LpStatus` to `Optimal` in two cases: CBC proved the optimum, or CBC hit
+its time limit with an incumbent. Only `prob.sol_status` tells the two
+cases apart: `1` is proven, `2` is integer feasible. PuLP 2.7.0, the
+trixie package, already has it. `OptimizeResult.status` is `optimal`
+only when stages 1a and 2 report `1`. Stage 1b never counts, because it
+is never a proof. Otherwise the status is `feasible`.
+`OptimizeResult.reserve_proven` is stage 1a alone. `cli.py` uses
+`reserve_proven` for the "no assignment of the movable disks can close
+it" claim. Stage 2 never gives up the stage 1 minimum, so a time-limited
+stage 2 does not weaken that claim. `cli.py` uses `status == "optimal"`
+for "keeping the current placement scores best". A `feasible` CBC result
+says "not proven: CBC stopped at its time limit" instead.
+
 ## CBC via pulp: "direct transcription", deliberately unscaled
 
 The plan's own words for this backend: "continuous `e_s`, `Z_s`, `r_s`
