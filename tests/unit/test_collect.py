@@ -21,7 +21,7 @@ import yaml
 
 from proxmox_storage_drs import anonymize, collect
 from proxmox_storage_drs import config as config_module
-from proxmox_storage_drs.exceptions import BundleError, PveApiError
+from proxmox_storage_drs.exceptions import BundleError, ConfigError, PveApiError
 from proxmox_storage_drs.metrics import PrometheusClient
 from proxmox_storage_drs.pve import PveClient
 from proxmox_storage_drs.topology import build_topology
@@ -1326,3 +1326,160 @@ def _tasks_by_kind(tasks: list[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
     with_upid = {t["type"]: t for t in tasks if "upid" in t}
     (no_upid,) = (t for t in tasks if "upid" not in t)
     return with_upid["qmmove"], with_upid["imgdel"], no_upid
+
+
+# ------------------------------------------------- too-large range queries
+
+
+def _too_large_over(max_span_seconds: float) -> Any:
+    """A ``query_range`` answer that refuses any request longer than
+    ``max_span_seconds`` the way Prometheus' ``query.max-samples`` does, and
+    otherwise answers one read_ops series with a point per step."""
+    from proxmox_storage_drs.exceptions import QueryTooLarge
+
+    def answer(params: dict[str, str]) -> Any:
+        start, end = float(params["start"]), float(params["end"])
+        if end - start > max_span_seconds:
+            return QueryTooLarge("HTTP 500: query processing would load too many samples")
+        if "blockstat_rd_operations" not in params["query"]:
+            return _range_answer(params)
+        step = float(params["step"].rstrip("s"))
+        values = []
+        ts = start
+        while ts <= end:
+            values.append([ts, "1"])
+            ts += step
+        return {"result": [{"metric": {"vmid": "101", "instance": "scsi0"}, "values": values}]}
+
+    return answer
+
+
+def _prometheus_client_with_range(answer: Any) -> PrometheusClient:
+    client = make_prometheus_client()
+    session = client._session
+    assert isinstance(session, FakePrometheusSession)
+    session.answers["api/v1/query_range"] = answer
+    return client
+
+
+def test_capture_no_series_splits_a_too_large_coverage_probe(tmp_path: Path) -> None:
+    """The live failure: with --no-series, verify-metrics' cluster-wide
+    coverage probe over the 24h lookback was refused as too many samples and
+    the capture exited 1. Split into smaller requests, the capture succeeds,
+    logs each refusal as `too_large`, and stores one stitched range file."""
+    resolved = make_config(tmp_path)
+    options = collect.CaptureOptions(output_dir=str(tmp_path / "bundle"), no_series=True)
+    bundle = collect.capture_bundle(
+        make_pve_client(),
+        _prometheus_client_with_range(_too_large_over(6 * 3600.0)),
+        resolved,
+        options,
+        now=CAPTURE_NOW,
+    )
+    assert bundle.ok
+    outcomes = [c["outcome"] for c in bundle.manifest["calls"]]
+    assert "too_large" in outcomes
+    assert "http_error" not in outcomes
+    range_files = [v for k, v in bundle.prometheus_files.items() if k.startswith("range/")]
+    coverage_files = [f for f in range_files if f["result"]]
+    assert len(coverage_files) == 1
+    stored = coverage_files[0]
+    assert stored["end"] - stored["start"] == pytest.approx(86400.0)
+    timestamps = [ts for ts, _v in stored["result"][0]["values"]]
+    assert len(timestamps) == len(set(timestamps)) == 86400 // 150 + 1
+
+
+def test_capture_records_a_coverage_probe_that_cannot_be_split_small_enough(
+    tmp_path: Path,
+) -> None:
+    resolved = make_config(tmp_path)
+    options = collect.CaptureOptions(output_dir=str(tmp_path / "bundle"), no_series=True)
+    bundle = collect.capture_bundle(
+        make_pve_client(),
+        _prometheus_client_with_range(_too_large_over(1.0)),
+        resolved,
+        options,
+        now=CAPTURE_NOW,
+    )
+    assert not bundle.ok
+    failed = [c for c in bundle.manifest["calls"] if c["outcome"] == "http_error"]
+    assert [c["description"] for c in failed] == ["verify_metrics coverage"]
+
+
+def test_capture_series_chunks_split_when_too_large(tmp_path: Path) -> None:
+    resolved = make_config(tmp_path, window={"lookback": "24h"})
+    options = collect.CaptureOptions(output_dir=str(tmp_path / "bundle"))
+    bundle = collect.capture_bundle(
+        make_pve_client(),
+        _prometheus_client_with_range(_too_large_over(12 * 3600.0)),
+        resolved,
+        options,
+        now=CAPTURE_NOW,
+    )
+    assert bundle.ok
+    chunk_records = [c for c in bundle.manifest["calls"] if "range_query chunk" in c["description"]]
+    assert chunk_records and all(c["outcome"] in ("ok", "empty") for c in chunk_records)
+    assert any(c["outcome"] == "too_large" for c in bundle.manifest["calls"])
+
+
+# ---------------------------------------------------------------- --rate-window
+
+
+def test_estimate_capture_reports_query_step_and_rate_window(tmp_path: Path) -> None:
+    resolved = make_config(tmp_path)
+    topology = build_topology(make_pve_client(), resolved.config)
+    estimate = collect.estimate_capture(
+        topology, resolved.config, range_seconds=86400.0, step_seconds=3600.0, no_series=False
+    )
+    assert estimate.rate_window_seconds == 300.0
+    assert estimate.query_step_seconds == 276.0
+
+
+def test_refusal_reason_names_rate_window_once_step_reaches_it(tmp_path: Path) -> None:
+    """At --step >= rate_window a larger --step barely helps (the query step
+    stays below rate_window), so the refusal must not recommend it."""
+    resolved = make_config(tmp_path)
+    topology = build_topology(make_pve_client(), resolved.config)
+    coarse = collect.estimate_capture(
+        topology, resolved.config, range_seconds=86400.0, step_seconds=3600.0, no_series=False
+    )
+    reason = collect.refusal_reason(coarse, 1)
+    assert "pass --range, a larger --rate-window or --no-series" in reason
+    assert "--step or" not in reason
+    assert "276s step" in reason
+
+    fine_config = config_module.with_rate_window(resolved.config, 3600.0)
+    fine = collect.estimate_capture(
+        topology, fine_config, range_seconds=86400.0, step_seconds=300.0, no_series=False
+    )
+    assert "--step" in collect.refusal_reason(fine, 1)
+
+
+def test_capture_bundle_rate_window_override_reaches_queries_config_and_manifest(
+    tmp_path: Path,
+) -> None:
+    resolved = make_config(tmp_path, window={"lookback": "24h"})
+    options = collect.CaptureOptions(
+        output_dir=str(tmp_path / "bundle"), step_seconds=1800.0, rate_window_seconds=1800.0
+    )
+    prom = make_prometheus_client()
+    bundle = collect.capture_bundle(make_pve_client(), prom, resolved, options, now=CAPTURE_NOW)
+    assert bundle.config_yaml["metrics"]["rate_window"] == 1800.0
+    assert bundle.manifest["capture"]["rate_window_seconds"] == 1800.0
+    assert bundle.manifest["capture"]["query_step_seconds"] == 900.0
+    session = prom._session
+    assert isinstance(session, FakePrometheusSession)
+    rate_queries = [p["query"] for _path, p in session.calls if "rate(" in p.get("query", "")]
+    assert rate_queries
+    assert all("[1800s]" in q for q in rate_queries)
+    range_steps = {p["step"] for path, p in session.calls if path == "api/v1/query_range"}
+    assert "900s" in range_steps
+
+
+def test_capture_bundle_rejects_a_rate_window_below_four_push_intervals(tmp_path: Path) -> None:
+    resolved = make_config(tmp_path)
+    options = collect.CaptureOptions(output_dir=str(tmp_path / "bundle"), rate_window_seconds=10.0)
+    with pytest.raises(ConfigError, match="rate-window"):
+        collect.capture_bundle(
+            make_pve_client(), make_prometheus_client(), resolved, options, now=CAPTURE_NOW
+        )

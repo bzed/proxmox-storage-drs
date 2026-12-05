@@ -188,6 +188,42 @@ for this query at all". Once the step has fallen back once, every later
 chunk reuses it directly. It does so without re-entering the fallback
 branch.
 
+## `split_range_query()`: halving a request the backend calls too large
+
+Day-sized chunks bound the *points per series*. They do not bound the
+*samples* a backend loads into memory. That number grows with the range
+length times the number of matched series, plus one `rate_window` of raw
+samples before each point. `verify-metrics`' coverage probe has no vmid
+scope: it matches every disk the Prometheus holds. Over one day, on a large
+Prometheus, that probe alone exceeded Prometheus' `query.max-samples` limit.
+The live error was HTTP 500, `"query processing would load too many samples
+into memory in query execution"`.
+
+`PrometheusClient._get()` raises `QueryTooLarge`, a `MetricsError` subclass,
+when the error text of a non-200 response names a size limit. The markers
+are Prometheus' "too many samples" and "exceeded maximum resolution", and
+VictoriaMetrics' `maxSamplesPerQuery` and `maxPointsPerTimeseries`. Every
+other non-200 response stays a plain `MetricsError`.
+
+`split_range_query(client, promql, start, end, step)` sends the request
+once. On `QueryTooLarge` it splits the range at `start + k · step`, with
+`k` the half of the step count, and calls itself on both halves. The split
+point lies on the request's own evaluation grid, so both halves evaluate at
+the same instants as the whole request. The shared boundary instant appears
+in both halves. `stitch_range_results()` removes the duplicate. The function
+returns one `(start, end, result)` tuple per request that succeeded. A
+backend that accepts the first request sees exactly one request, as before.
+When a piece shorter than two steps is still too large, the function raises
+a plain `MetricsError` that contains `SPLIT_EXHAUSTED_MARKER`. Nothing
+smaller exists to try.
+
+All three range-query paths use the function: `compute_disk_coverage()`,
+`loadmodel._issue_chunked_range_query()` for each day-sized chunk, and
+`collect.py`'s `_issue_range_chunks()` for each chunk. Under `--replay`,
+the bundle client never raises `QueryTooLarge`. A replay therefore issues
+the unsplit request and trims it from the stored file, which holds every
+piece the capture received, stitched by query text.
+
 ## `verify_metrics()`: five check functions
 
 Each `_check_*` function is a single, focused verification. It returns

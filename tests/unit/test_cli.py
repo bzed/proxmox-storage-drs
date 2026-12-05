@@ -4175,6 +4175,30 @@ def test_handle_collect_testdata_estimate_human_output(
     assert "estimated series sample points" in out
 
 
+def test_handle_collect_testdata_estimate_with_rate_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "build_topology", _fake_build_topology(_sample_topology()))
+    monkeypatch.setattr(cli, "build_pve_client", lambda *a, **k: FAKE_CLIENT)
+    path = write_config(tmp_path, support={"salt_path": str(tmp_path / "salt")})
+    argv = ["-c", str(path), "--json", "collect-testdata", "--estimate"]
+    assert cli.main(argv + ["--step", "30m", "--rate-window", "30m"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["rate_window_seconds"] == 1800.0
+    assert payload["query_step_seconds"] == 900.0
+
+
+def test_handle_collect_testdata_rejects_a_too_small_rate_window(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "build_topology", _fake_build_topology(_sample_topology()))
+    monkeypatch.setattr(cli, "build_pve_client", lambda *a, **k: FAKE_CLIENT)
+    path = write_config(tmp_path, support={"salt_path": str(tmp_path / "salt")})
+    argv = ["-c", str(path), "collect-testdata", "--estimate", "--rate-window", "10s"]
+    assert cli.main(argv) != 0
+    assert "rate-window" in capsys.readouterr().err
+
+
 def test_handle_collect_testdata_actual_capture_does_not_repeat_the_topology_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

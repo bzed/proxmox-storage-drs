@@ -474,3 +474,51 @@ def test_compute_disk_coverage_replays_a_bundle_captured_with_a_step_override(
         vmids=vmids,
     )
     assert coverage == {}
+
+
+def test_replay_reads_a_coverage_probe_the_capture_had_to_split(tmp_path: Path) -> None:
+    """The capture stored the split pieces of a too-large coverage probe,
+    stitched by query text. A replay issues the unsplit request (the bundle
+    client never refuses for size) and measures the same full coverage."""
+    from tests.unit.test_collect import _prometheus_client_with_range, _too_large_over
+
+    resolved = make_config(tmp_path)
+    options = collect.CaptureOptions(output_dir=str(tmp_path / "bundle"), no_series=True)
+    bundle = collect.capture_bundle(
+        make_pve_client(),
+        _prometheus_client_with_range(_too_large_over(6 * 3600.0)),
+        resolved,
+        options,
+        now=CAPTURE_NOW,
+    )
+    bundle_dir = tmp_path / "bundle"
+    collect.write_bundle_dir(bundle_dir, bundle)
+    config = _config_from_bundle(bundle_dir)
+    prom_client = replay.ReplayPrometheusClient(PrometheusConfig(url="unused"), bundle_dir)
+    now = replay.bundle_reference_now(bundle_dir).timestamp()
+
+    coverage = compute_disk_coverage(prom_client, config.metrics, config.window, now=now)
+
+    assert list(coverage.values()) == [1.0]
+
+
+def test_replay_of_a_rate_window_override_bundle_uses_its_own_config(tmp_path: Path) -> None:
+    """--rate-window changes every query text. The bundle config.yaml carries
+    the new window, so a replay built from it asks for the stored texts."""
+    resolved = make_config(tmp_path, window={"lookback": "24h"})
+    options = collect.CaptureOptions(
+        output_dir=str(tmp_path / "bundle"), step_seconds=1800.0, rate_window_seconds=1800.0
+    )
+    bundle = collect.capture_bundle(
+        make_pve_client(), make_prometheus_client(), resolved, options, now=CAPTURE_NOW
+    )
+    bundle_dir = tmp_path / "bundle"
+    collect.write_bundle_dir(bundle_dir, bundle)
+    config = _config_from_bundle(bundle_dir)
+    assert config.metrics.rate_window_seconds == 1800.0
+    prom_client = replay.ReplayPrometheusClient(PrometheusConfig(url="unused"), bundle_dir)
+    now = replay.bundle_reference_now(bundle_dir).timestamp()
+
+    # No BundleError: the coverage probe's text, built from the bundle's own
+    # config, matches what the capture stored.
+    compute_disk_coverage(prom_client, config.metrics, config.window, now=now)

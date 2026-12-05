@@ -193,8 +193,14 @@ subcommand takes options of its own.
   *window.lookback*), not only what the configured model needs.
 
 **--step** *DURATION*
-: Sets the resolution of the series capture. The flag overrides *metrics.step*. Coarsening the
-  step is the other way to bring an oversized capture under the limit.
+: Sets the resolution of the series capture. The flag overrides *metrics.step*. The range
+  queries always use a step below *metrics.rate_window*. A step at or above the rate window
+  therefore makes the capture only a little smaller.
+
+**--rate-window** *DURATION*
+: Sets *metrics.rate_window* for this capture only. A larger rate window allows a larger
+  query step and a smaller capture. It also smooths the load data. The bundle *config.yaml*
+  records the value.
 
 **--no-series**
 : Captures topology, instant queries and findings only. The bundle is much smaller. It cannot

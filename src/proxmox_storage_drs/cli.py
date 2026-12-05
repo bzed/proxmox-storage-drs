@@ -43,6 +43,7 @@ from proxmox_storage_drs.config import (
     ObjectiveConfig,
     ResolvedConfig,
     load_config,
+    with_rate_window,
 )
 from proxmox_storage_drs.crashrecovery import reconcile_inflight
 from proxmox_storage_drs.exceptions import BundleError, ConfigError, DrsError, MetricsError
@@ -305,6 +306,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DURATION",
         default=None,
         help="Override the series resolution (default: metrics.step).",
+    )
+    collect_parser.add_argument(
+        "--rate-window",
+        metavar="DURATION",
+        default=None,
+        help="Override the rate() window for this capture only (default: metrics.rate_window). "
+        "The bundle config.yaml records the value.",
     )
     collect_parser.add_argument(
         "--no-series",
@@ -4098,14 +4106,15 @@ def _render_collect_testdata_human(estimate: collect.CaptureEstimate, config: An
     lines = [
         f"groups: {estimate.group_count}   disks: {estimate.disk_count}",
         f"range: {format_duration_seconds(estimate.range_seconds)}  "
-        f"step: {format_duration_seconds(estimate.step_seconds)}",
+        f"step: {format_duration_seconds(estimate.step_seconds)}  "
+        f"query step: {format_duration_seconds(estimate.query_step_seconds)}  "
+        f"rate window: {format_duration_seconds(estimate.rate_window_seconds)}",
         f"estimated Prometheus queries: {estimate.query_count}",
         f"estimated series sample points: {estimate.sample_points}",
     ]
     if estimate.exceeds(config.support.max_series_points):
         lines.append(
-            f"REFUSED: exceeds support.max_series_points ({config.support.max_series_points}) "
-            "-- pass --range/--step/--no-series to bring it under, or raise the config limit"
+            "REFUSED: " + collect.refusal_reason(estimate, config.support.max_series_points)
         )
     return "\n".join(lines)
 
@@ -4116,6 +4125,7 @@ def _handle_collect_testdata(resolved: ResolvedConfig, args: argparse.Namespace,
     del mode
     client = build_pve_client(resolved.config.proxmox)
     step_seconds = parse_duration_seconds(args.step) if args.step else None
+    rate_window_seconds = parse_duration_seconds(args.rate_window) if args.rate_window else None
 
     if args.estimate:
         # estimate_capture() needs a topology, which needs the full PVE
@@ -4124,6 +4134,11 @@ def _handle_collect_testdata(resolved: ResolvedConfig, args: argparse.Namespace,
         # this is genuinely one read pass, not a fetch-nothing preview
         # (X-05; docs/manual/26-collect-testdata-and-replay.md's
         # --estimate row says so).
+        estimate_config = (
+            with_rate_window(resolved.config, rate_window_seconds)
+            if rate_window_seconds is not None
+            else resolved.config
+        )
         topology = build_topology(client, resolved.config)
         range_seconds = (
             parse_duration_seconds(args.range)
@@ -4132,7 +4147,7 @@ def _handle_collect_testdata(resolved: ResolvedConfig, args: argparse.Namespace,
         )
         estimate = collect.estimate_capture(
             topology,
-            resolved.config,
+            estimate_config,
             range_seconds=range_seconds,
             step_seconds=step_seconds or resolved.config.metrics.step_seconds,
             no_series=args.no_series,
@@ -4147,6 +4162,8 @@ def _handle_collect_testdata(resolved: ResolvedConfig, args: argparse.Namespace,
                         "sample_points": estimate.sample_points,
                         "range_seconds": estimate.range_seconds,
                         "step_seconds": estimate.step_seconds,
+                        "query_step_seconds": estimate.query_step_seconds,
+                        "rate_window_seconds": estimate.rate_window_seconds,
                         "refused": estimate.exceeds(resolved.config.support.max_series_points),
                     },
                 )
@@ -4167,6 +4184,7 @@ def _handle_collect_testdata(resolved: ResolvedConfig, args: argparse.Namespace,
         output_dir=args.output or resolved.config.support.bundle_dir,
         range_seconds=parse_duration_seconds(args.range) if args.range else None,
         step_seconds=step_seconds,
+        rate_window_seconds=rate_window_seconds,
         no_series=args.no_series,
         no_archive=args.no_archive,
         salt_path=args.salt_file,

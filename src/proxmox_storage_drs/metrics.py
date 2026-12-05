@@ -25,7 +25,12 @@ from typing import Any, Protocol, Sequence
 import requests
 
 from proxmox_storage_drs.config import MetricsConfig, PrometheusConfig, WindowConfig
-from proxmox_storage_drs.exceptions import BundleError, MetricsError, RangeStepMismatch
+from proxmox_storage_drs.exceptions import (
+    BundleError,
+    MetricsError,
+    QueryTooLarge,
+    RangeStepMismatch,
+)
 
 
 class _ResponseLike(Protocol):
@@ -494,10 +499,15 @@ class PrometheusClient:
         except requests.RequestException as exc:
             raise MetricsError(f"Prometheus request to {path} failed: {exc}") from exc
         if response.status_code != 200:
-            raise MetricsError(
+            message = (
                 f"Prometheus request to {path} returned HTTP {response.status_code}: "
                 f"{response.text[:500]}"
             )
+            # A size refusal is retryable with a shorter range
+            # (split_range_query()); every other non-200 is not.
+            if _is_query_too_large(response.text):
+                raise QueryTooLarge(message)
+            raise MetricsError(message)
         try:
             payload = response.json()
         except ValueError as exc:
@@ -547,6 +557,87 @@ class PrometheusClient:
         data = self._get("/api/v1/status/buildinfo", {})
         value = data.get("version") if isinstance(data, dict) else None
         return str(value) if value is not None else None
+
+
+#: Substrings of a backend's error text that mean "this request is too big",
+#: not "this request is wrong". Prometheus: ``query.max-samples`` ("query
+#: processing would load too many samples into memory in query execution",
+#: confirmed live) and the per-series resolution limit ("exceeded maximum
+#: resolution of 11,000 points per timeseries"). VictoriaMetrics (and the
+#: backends that reuse its query engine): ``-search.maxSamplesPerQuery`` and
+#: ``-search.maxPointsPerTimeseries``. Matched case-insensitively.
+_QUERY_TOO_LARGE_MARKERS = (
+    "too many samples",
+    "exceeded maximum resolution",
+    "maxsamplesperquery",
+    "maxpointspertimeseries",
+)
+
+
+def _is_query_too_large(error_text: str) -> bool:
+    lowered = error_text.lower()
+    return any(marker in lowered for marker in _QUERY_TOO_LARGE_MARKERS)
+
+
+#: Text :func:`split_range_query` puts in the error it raises once a piece
+#: cannot be split further -- ``collect.py`` looks for it in a
+#: ``verify-metrics`` finding to log the capture failure.
+SPLIT_EXHAUSTED_MARKER = "nothing smaller to split into"
+
+
+def split_range_query(
+    client: PrometheusClient,
+    promql: str,
+    start_epoch_seconds: float,
+    end_epoch_seconds: float,
+    step_seconds: float,
+) -> list[tuple[float, float, list[dict[str, Any]]]]:
+    """``client.range_query()`` that halves its time range and retries
+    whenever the backend refuses the request as too large
+    (:class:`~proxmox_storage_drs.exceptions.QueryTooLarge`).
+
+    Returns one ``(start, end, result)`` tuple per request that succeeded,
+    in time order -- the shape :func:`stitch_range_results` merges. A
+    request that is not too large returns a one-element list, so a healthy
+    backend sees exactly the request it always saw.
+
+    The memory a backend needs for a ``rate()`` range query grows with the
+    range length times the number of matched series. A day-long, cluster-wide
+    query (``verify-metrics``' coverage probe has no vmid scope, so it
+    matches every disk the Prometheus holds) can exceed Prometheus'
+    ``query.max-samples`` on its own, confirmed live. Halving the range halves
+    the samples, and the split point lies on the ``start + k * step`` grid,
+    so both halves evaluate at exactly the instants the whole request would
+    have; the shared boundary instant appears in both halves and
+    :func:`stitch_range_results` deduplicates it.
+
+    Under ``--replay`` the bundle client never raises ``QueryTooLarge``, so
+    a replay issues the unsplit request and trims it from the stored,
+    already-stitched capture.
+
+    Raises :class:`~proxmox_storage_drs.exceptions.MetricsError` (not
+    ``QueryTooLarge``) once a piece shorter than two steps is still too
+    large -- nothing smaller exists to try. Any other ``MetricsError``, or
+    ``BundleError``/``RangeStepMismatch``, propagates unchanged: the caller
+    owns those fallbacks.
+
+    See IMPLEMENTATION_PLAN.md section 3.3/16.2.
+    """
+    try:
+        result = client.range_query(promql, start_epoch_seconds, end_epoch_seconds, step_seconds)
+    except QueryTooLarge as exc:
+        span_seconds = end_epoch_seconds - start_epoch_seconds
+        half_steps = int(span_seconds / step_seconds) // 2 if step_seconds > 0 else 0
+        if half_steps < 1:
+            raise MetricsError(
+                f"{exc} (still too large over a {span_seconds:g}s range at a "
+                f"{step_seconds:g}s step; {SPLIT_EXHAUSTED_MARKER})"
+            ) from exc
+        middle = start_epoch_seconds + half_steps * step_seconds
+        return split_range_query(
+            client, promql, start_epoch_seconds, middle, step_seconds
+        ) + split_range_query(client, promql, middle, end_epoch_seconds, step_seconds)
+    return [(start_epoch_seconds, end_epoch_seconds, result)]
 
 
 # -------------------------------------------------------------- parsing
@@ -897,8 +988,11 @@ def compute_disk_coverage(
         # bundles (tests/corpus/bzed-dev-cluster-*) replaying exactly as
         # they did before this change.
         query_step = safe_range_step_seconds(metrics.step_seconds, metrics.rate_window_seconds)
+        # split_range_query(): this probe is cluster-wide (no vmid scope
+        # under verify-metrics), so one request over the whole lookback can
+        # exceed the backend's sample limit on a large Prometheus.
         try:
-            result = client.range_query(expr, start, end, query_step)
+            pieces = split_range_query(client, expr, start, end, query_step)
         except RangeStepMismatch as exc:
             # A --step override at capture time (recorded only in
             # manifest.json's capture.step_seconds, never in config.yaml)
@@ -906,12 +1000,13 @@ def compute_disk_coverage(
             # derives from config alone -- use the one the bundle actually
             # has.
             query_step = exc.actual_step_seconds
-            result = client.range_query(expr, start, end, query_step)
+            pieces = split_range_query(client, expr, start, end, query_step)
         except BundleError:
             if query_step == metrics.step_seconds:
                 raise
             query_step = metrics.step_seconds
-            result = client.range_query(expr, start, end, query_step)
+            pieces = split_range_query(client, expr, start, end, query_step)
+        result = stitch_range_results(pieces)
 
         for series in result:
             labels = series.get("metric", {})
