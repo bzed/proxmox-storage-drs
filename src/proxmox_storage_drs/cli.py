@@ -46,7 +46,13 @@ from proxmox_storage_drs.config import (
     with_rate_window,
 )
 from proxmox_storage_drs.crashrecovery import reconcile_inflight
-from proxmox_storage_drs.exceptions import BundleError, ConfigError, DrsError, MetricsError
+from proxmox_storage_drs.exceptions import (
+    BundleError,
+    ConfigError,
+    DrsError,
+    MetricsError,
+    SolverError,
+)
 from proxmox_storage_drs.execute import (
     ConfirmCallback,
     ExecutionResult,
@@ -2484,19 +2490,20 @@ def _solve_group(
     resolved: ResolvedConfig,
     cooldown_storages: frozenset[str],
 ) -> _SolveOutcome:
-    """Section 5.5's backend dispatch. ``solver.backend: auto`` cascades
-    CBC, then the heuristic; an explicitly forced backend that
-    cannot produce a plan (library not importable, or no feasible solution
-    within ``solver.time_limit_seconds``) falls back to the heuristic too
-    -- section 13's failure-mode table says plainly "solver infeasible or
-    timing out -> fall back to the heuristic; never emit a partial/
-    unvalidated assignment", with no carve-out for a backend the operator
-    explicitly named (`docs/manual/10-configuration.md`'s own
-    `solver.backend` text: forcing one is "to reproduce or compare a
-    result", not to disable this safety net). A forced backend that falls
-    back anyway is logged at warning -- an operator who asked for `cbc`
-    specifically should not have to diff `--json` output to notice `auto`
-    quietly happened instead.
+    """Section 5.5's backend dispatch. ``solver.backend: heuristic`` runs
+    the heuristic. ``auto`` runs CBC when pulp is importable and the
+    heuristic otherwise -- that is the backend choice, never a fallback.
+
+    When CBC runs (or ``cbc`` is configured explicitly) and produces no
+    plan, ``solver.fallback`` decides (section 13): ``none``, the default,
+    raises :class:`SolverError`, which ends the run with exit code 1 and
+    moves nothing; ``heuristic`` logs a warning and plans the group with
+    the heuristic. Either way no partial or unvalidated assignment is ever
+    emitted. The default is ``none`` because the heuristic's plans move
+    far more disks for a similar objective (22 against CBC's 4 on a real
+    545-disk group), and an operator who runs CBC should see it fail.
+
+    Raises :class:`SolverError` as described above.
     """
     solver = resolved.config.solver
     cascade = {
@@ -2527,17 +2534,25 @@ def _solve_group(
                 status=result.status,
                 reserve_proven=result.reserve_proven,
             )
-        if solver.backend != "auto":
-            logger.warning(
-                "solver.backend=%s could not produce a plan for this group; "
-                "falling back to the heuristic",
-                solver.backend,
-                extra={
-                    "event": "solver_fallback",
-                    "group": group.name,
-                    "requested": solver.backend,
-                },
+        if solver.backend == "auto" and not optimize.cbc_available():
+            break  # backend selection: no pulp here, so `auto` means the heuristic
+        if solver.fallback == "none":
+            raise SolverError(
+                f"group {group.name}: CBC produced no plan (the log records why); "
+                "nothing is moved. Set solver.fallback: heuristic to plan the group "
+                "with the heuristic instead"
             )
+        logger.warning(
+            "solver.backend=%s could not produce a plan for group %s; "
+            "falling back to the heuristic (solver.fallback: heuristic)",
+            solver.backend,
+            group.name,
+            extra={
+                "event": "solver_fallback",
+                "group": group.name,
+                "requested": solver.backend,
+            },
+        )
 
     heuristic_result = run_heuristic(
         group,

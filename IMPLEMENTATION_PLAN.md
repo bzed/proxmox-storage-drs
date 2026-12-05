@@ -2138,8 +2138,26 @@ weighted below `Σ r_s` is not an alternative: it sped the big group up (21 s to
 from *proving* stage 1 on a 168-variable corpus group within 60 s, and the proof is what §9.5's
 "no assignment can close it" rests on. A longer `time_limit_seconds` did not help stage 2 either:
 CBC's lower bound stayed at its root value (incumbent 39.1 against a bound of 14.4 after 120 s), so
-the extra time buys no better plan and no proof. A CBC solve now takes up to three
+the extra time buys no better plan and no proof. A CBC solve normally takes up to three
 `time_limit_seconds` (1a, 1b, 2); on the 545-disk group it took 82 s.
+
+**A stage 1a without any solution runs again from today's placement.** Today's placement satisfies
+every stage 1 constraint (staying put is never forbidden, `r_s` is unbounded), so it is a valid MIP
+start. It is used only as a rescue: when the cold stage 1a ends "Not Solved", stage 1a runs again
+warm-started from it. Not always, because the start slowed CBC down: as built, the 168-variable
+corpus group that a cold stage 1a proves in 0.2 s stopped at the 60 s limit, unproven, when
+started from today's placement. CBC does not complete a start that gives only `x` ("mipstart values
+could not be used to build a solution"), so the start comes from one solve of stage 1 with every
+`x` fixed to today's value (0.2 s on the 545-disk group); the bounds are then restored. A start is
+a solution to beat, never a bound, so stage 1a's proof is unaffected. With the rescue a solve takes
+up to five `time_limit_seconds`.
+
+**`solver.fallback`, default `none`.** With stage 2 warm-started and stage 1a rescued, CBC fails to give a plan only
+on a broken install (`cbc` missing or crashing) or a model bug. `none` stops the run with exit code
+1 and moves nothing; `heuristic` plans the group with the heuristic and logs a warning. The default
+is `none` because the heuristic's plan, while valid, moved 22 disks where CBC moved 4 on the real
+545-disk group. `solver.backend: auto` without pulp still selects the heuristic: that is backend
+selection, not a fallback.
 
 **Status comes from PuLP's `sol_status`, not `LpStatus`.** PuLP reports "stopped at the time limit
 holding an incumbent" as `LpStatus` `Optimal`, the same string as a proof. `sol_status` separates
@@ -3786,7 +3804,7 @@ Holt-Winters.
 | Config edited mid-run, cluster-wide | The config is read once at startup and never re-read; the resolved path and its SHA-256 are logged, so a plan can be traced to the exact file that produced it |
 | Storage `/…/` pattern matches nothing in the cluster | Hard error before planning, exactly like a literal id that does not exist: the likelier cause is a typo, and the alternative is a silently shrunken group (§11.4) |
 | Cluster storage set changes after the config is written | Patterns are re-expanded against the live inventory every run, so a new LUN joins its group with no config edit; the expansion is logged and shown by `verify-storages` (§11.4) |
-| Solver infeasible or timing out | Fall back to the heuristic; never emit a partial/unvalidated assignment |
+| Solver infeasible or timing out | `solver.fallback: none` (default): stop the run with exit code 1, move nothing. `heuristic`: plan the group with the heuristic. Never emit a partial/unvalidated assignment |
 | `bwlimit` misunderstood | It is **KiB/s** in the API; config is bytes/s and must be converted |
 | PVE Dynamic Load Balancer moves a VM mid-plan | Node re-fetched before every move (§9.2); mismatch triggers a bounded re-plan |
 | Engine crashes mid-move | `inflight_upids` in `state.json` + startup scan; the PVE task continues regardless |

@@ -1145,7 +1145,7 @@ the VM already has a disk. To keep the old behaviour, set it explicitly.
 Weight, default `1000.0`.
 
 The reserve-violation weight in the **heuristic backend**'s objective
-(`solver.backend: heuristic`, or `auto` when it falls back to the heuristic). The tool multiplies the weight straight into
+(`solver.backend: heuristic`, `auto` without `pulp`, or `solver.fallback: heuristic` after a CBC failure). The tool multiplies the weight straight into
 `reserve_penalty_term = objective.reserve_violation_penalty *
 reserve_shortfall_tib`. This is one of the seven terms that the
 `objective:` line of `explain` prints.
@@ -1173,15 +1173,16 @@ you set. The MILP backend never consults the key at all.
 One of `auto`, `cbc`, `heuristic`; default `auto`.
 
 `auto` uses CBC. That is the packaged solver path via `python3-pulp` +
-`coinor-cbc`, both hard dependencies of the Debian package. `auto` falls
-back to the dependency-free heuristic if that library is not importable or
-its `cbc` binary cannot run. That happens with a plain `pip install`
-without the `solver` extra. It never happens on a Debian install.
+`coinor-cbc`, both hard dependencies of the Debian package. When the
+`pulp` library is not importable, `auto` uses the dependency-free heuristic.
+That happens with a plain `pip install` without the `solver` extra. It never
+happens on a Debian install.
 
-`cbc` forces that one backend. The solve for a group falls back to the
-heuristic if the library is not importable or if `cbc` cannot solve within
-`solver.time_limit_seconds`. Use a specific backend only to reproduce or
+`cbc` forces that one backend. Use a specific backend only to reproduce or
 compare a result.
+
+When CBC runs but gives no plan for a group, `solver.fallback` decides
+what happens.
 
 `heuristic` skips the solver entirely. See `docs/internals/91-optimize.md`.
 
@@ -1195,8 +1196,10 @@ it should.
 
 Duration, default `60`.
 
-Wall-clock budget for each of the three CBC solve steps. One group can thus
-take up to three times this value. If the solver has a feasible plan when the limit ends, the tool uses that plan
+Wall-clock budget for each CBC solve step. A group normally needs three
+steps, so one group can take up to three times this value. When the first
+step finds no solution at all, CBC repeats that step from the current
+placement. This rare case adds up to two more steps. If the solver has a feasible plan when the limit ends, the tool uses that plan
 and reports it as `feasible`, which means not proven optimal. The tool falls back
 to the heuristic only when the solver finds no feasible plan in time. It never
 emits a partial assignment.
@@ -1228,6 +1231,34 @@ move of all disks of one VM. On a group with more than about 100 movable disks,
 the heuristic tries swaps only when no other change improves the plan. A swap
 check on such a group costs much more time than the other two checks.
 (`IMPLEMENTATION_PLAN.md` section 5.5.)
+
+### `solver.fallback`
+
+One of `none`, `heuristic`; default `none`.
+
+This option applies when CBC is used and gives no plan for a group. CBC is
+used under `solver.backend: cbc`, and under `auto` when `pulp` is installed.
+These are the causes:
+
+- the `cbc` program is missing or does not run;
+- CBC finds no solution within `solver.time_limit_seconds`.
+
+When a step finds no solution, CBC can repeat it from a known valid plan.
+Thus the second cause is very unlikely.
+
+`none` stops the run. The tool logs the cause and an error. It ends with exit
+code 1 and moves no disk. The monitoring status file shows the error.
+
+`heuristic` logs a warning and plans the group with the heuristic. The plan
+of the heuristic is valid and safe. It goes through the same checks as a CBC
+plan. It often moves many more disks, however. On a real group of 545 disks,
+the heuristic made 22 moves where CBC made 4.
+
+Set `heuristic` only when a plan of lower quality is better for you than no
+plan at all.
+
+`auto` without `pulp` uses the heuristic for every value of this option. In
+that case the heuristic is the selected backend, not a fallback.
 
 ## `execution` — how (and whether) moves actually happen
 

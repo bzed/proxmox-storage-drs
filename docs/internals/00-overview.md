@@ -203,8 +203,8 @@ that would otherwise form. Read the comment at the top of
 - [`91-optimize.md`](91-optimize.md): the CBC MILP backend. Why it deliberately
   uses no scaling, and why the LP conditioning still makes it work in whole MiB. Why
   it solves the reserve in two lexicographic stages instead of one big-M objective.
-  The `solver.backend` dispatch of `cli.py`: the cascade of `auto`, and why an
-  explicitly forced backend still falls back to the heuristic instead of failing.
+  The `solver.backend` dispatch of `cli.py`: what `auto` selects, and why a CBC
+  failure stops the run by default (`solver.fallback: none`).
 - [`95-schedule.md`](95-schedule.md): the ordering of the moves of a target
   assignment under the transient invariant of section 8. Why `cost_m = z_d` is
   exact today (not an approximation). Why the scheduler can report a deadlock even

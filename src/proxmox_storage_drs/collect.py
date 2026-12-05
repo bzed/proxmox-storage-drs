@@ -1982,6 +1982,7 @@ def _anonymized_config_dict(config: Config, mapper: Mapper, topology: Topology) 
             "time_limit_seconds": config.solver.time_limit_seconds,
             "mip_gap": config.solver.mip_gap,
             "heuristic_iterations": config.solver.heuristic_iterations,
+            "fallback": config.solver.fallback,
         },
         "execution": {
             "mode": "dry-run",  # a bundle's config.yaml never authorizes execution

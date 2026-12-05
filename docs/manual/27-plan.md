@@ -28,8 +28,8 @@ For each group, `plan`:
 
 This example uses the same section 14 worked example that the `show-load`
 manual page uses, at the default weights (the two-move plan). It also
-uses `solver.backend: auto` with neither MILP library installed, so the
-run falls back to the heuristic. The numbers stay traceable to that
+uses `solver.backend: auto` with the `pulp` library not installed, so
+`auto` selects the heuristic. The numbers stay traceable to that
 section either way. Every backend reports through the same objective
 function:
 
@@ -68,12 +68,12 @@ The `solver:` line names the backend that actually produced this plan --
 `heuristic` or `cbc`. For the MILP backend it also shows `(optimal)` or
 `(feasible)`. `(feasible)` means CBC did not prove the gap closed within
 `solver.time_limit_seconds`, but a solution was still found. The line is
-not always what `solver.backend` says. `auto` tries CBC before the
-heuristic. If that library is not installed or cannot produce a
-solution, even an explicitly forced `cbc` falls back to the heuristic
-instead of failing the whole run. The fallback is logged as a warning in
-that case (see `docs/internals/91-optimize.md`). When CBC is what
-failed, the warning says why in CBC's own terms:
+not always what `solver.backend` says. `auto` selects the heuristic when
+the `pulp` library is not installed. When CBC runs but gives no plan, the
+run stops with exit code 1 by default. With `solver.fallback: heuristic`
+the heuristic plans the group instead, and the tool logs a warning (see
+`docs/internals/91-optimize.md`). In both cases the log says why CBC
+failed, in CBC's own terms:
 `hit solver.time_limit_seconds before finding a feasible solution` means
 raising that limit may help. Anything else (for instance
 `returned no usable solution (CBC status: Infeasible)`) is not a matter

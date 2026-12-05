@@ -127,7 +127,27 @@ heuristic, which is very slow at that size. With the start, stage 2 had
 a 4-move incumbent within seconds. Stage 1b matters here: the 1a
 placement alone moved 492 disks, and it was a poor start. On that
 group, 1a took 21.8 s, 1b 0.6 s and stage 2 its full 60 s: 82 s in total.
-A CBC solve can take up to three times `solver.time_limit_seconds`.
+A CBC solve normally takes up to three times `solver.time_limit_seconds`,
+and up to five times with the rescue of stage 1a below.
+
+**A stage 1a without any solution runs again from today's placement.**
+Stage 1a runs without a start. A start would guarantee a solution, but it
+made CBC slower: the 168-variable corpus group, proved cold in 0.2 s,
+stopped at the 60 s limit without a proof when started from today's
+placement. So the start is only a rescue. When the cold stage 1a ends
+`Not Solved`, `_current_placement_start()` builds the start and stage 1a
+runs again with `warmStart=True`. Today's placement satisfies every
+stage 1 constraint: staying put is never forbidden, and `r_s` has no
+upper bound. The second run therefore holds a solution from its first
+second. CBC does not complete a start that sets only the `x` values. It
+reported "mipstart values could not be used to build a solution". The
+function therefore fixes every `x` to today's value with its bounds and
+solves stage 1 once. No placement choice is left, so this takes about
+0.2 s on the 545-disk group. That solve sets every `y`, `z` and slack
+value. The function then restores the bounds. A start does not weaken the
+proof of stage 1a. It is a solution to beat, not a bound. When the fixed
+solve fails, the function clears the values, and the `Not Solved` of the
+first run stands.
 
 **A longer time limit does not help on such a group.** After 120 s, CBC
 still had an incumbent of 39.1 against a lower bound of 14.4. The bound
@@ -303,20 +323,30 @@ not a variable, for a pinned disk.
 ## `cli.py`'s dispatch: `auto` cascades, an explicit backend still falls back
 
 `cli._solve_group()` implements `solver.backend`'s three values.
-`"auto"` tries `cbc`. `"cbc"` tries only that one. `"heuristic"` skips
-`optimize.solve()` entirely. A backend that `solve()` cannot use returns
-`None`, never an exception. That happens when the library is not
-importable, or when a stage has no usable solution (timed out or
-otherwise, see above). `_solve_group()` then moves to the next backend in
-the cascade. If every MILP attempt failed, it ends at
-`heuristic.run_heuristic()`. This applies **even to an explicitly forced
-backend**. Section 13's failure-mode table says "solver infeasible or
-timing out -> fall back to the heuristic; never emit a partial/unvalidated
-assignment". It makes no carve-out for `solver.backend: cbc` specifically.
-The one difference is a log line. Falling back from an *explicit* backend
-logs a warning. An operator who named `cbc` to reproduce a specific result
-should not have to diff `--json` output to notice `auto` ran instead.
-Falling back within `auto` itself is expected and silent. `plan`'s human
+`"auto"` uses `cbc` when `optimize.cbc_available()` (pulp importable) and
+the heuristic otherwise. That second case is backend *selection*, not a
+fallback. `"cbc"` uses only CBC. `"heuristic"` skips `optimize.solve()`
+entirely.
+
+`solve()` returns `None`, never an exception, when CBC gives no plan: the
+library is not importable, the `cbc` program fails, or a stage has no
+usable solution. `solver.fallback` then decides. With `none`, the default,
+`_solve_group()` raises `SolverError`. The command handler logs it and
+ends with exit code 1, so the run moves nothing and the monitoring status
+file reports the error. With `heuristic`, `_solve_group()` logs a
+`solver_fallback` warning and calls `heuristic.run_heuristic()`.
+
+The default changed from "always fall back" to `none` after the
+lexicographic solve gained its warm starts. Stage 2 always starts from a
+valid plan, and stage 1a gets one when it finds nothing on its own. A
+failure thus means a broken install or a model bug, not a slow group. A heuristic plan is valid, but on a real 545-disk group
+it made 22 moves where CBC made 4. An operator who runs CBC should see a
+CBC failure instead of a silent change in plan quality. Section 13's rule
+"never emit a partial or unvalidated assignment" holds either way.
+
+A CBC program that cannot run is now a WARNING also under `auto`
+(`_pulp_solve()`): pulp is importable there, so CBC was selected, and
+its failure is the reason the run stops. `plan`'s human
 and `--json` output both report which backend actually produced each
 group's plan (`solver: cbc (optimal)` / `"solver_backend": "cbc",
 "solver_status": "optimal"`). The distinction is never hidden.

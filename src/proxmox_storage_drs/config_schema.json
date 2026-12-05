@@ -188,7 +188,8 @@
         "backend": { "type": "string", "enum": ["auto", "cbc", "heuristic"] },
         "time_limit_seconds": { "type": "number", "exclusiveMinimum": 0 },
         "mip_gap": { "type": "number", "minimum": 0, "maximum": 1 },
-        "heuristic_iterations": { "type": "integer", "exclusiveMinimum": 0 }
+        "heuristic_iterations": { "type": "integer", "exclusiveMinimum": 0 },
+        "fallback": { "type": "string", "enum": ["none", "heuristic"] }
       }
     },
     "execution": {
