@@ -28,7 +28,8 @@ decides:
    `docs/internals/60-topology.md`. Any storage in `reserve_statuses` with
    `.violated` set forces `act=True` at once. It bypasses drift and imbalance
    entirely. This makes "safety is not subject to hysteresis" of section 13
-   literal, not just documented intent.
+   literal, not just documented intent. The call can skip this gate with
+   `ignore_reserve=True`. See "The override is provisional" below.
 2. **Capacity gate.** The test is
    `(max_s b_s − min_s b_s) / b̄ ≥ gates.capacity_spread_threshold`. It uses fill
    fractions instead of loads, and `b̄` is the mean fill of the group. The gate is
@@ -130,3 +131,32 @@ always said they belong:
   (`docs/internals/90-heuristic.md`).
 
 Both read the cooldown data of `state.py` (`docs/internals/15-state.md`).
+
+## The override is provisional
+
+The reserve override is a promise that a plan can repair the shortfall. The
+gate cannot check that promise, because it runs before the solver. So the
+override only opens the group. `_plan_group()` in `cli.py` then solves once and
+asks `reserve.cleared_storage_ids()` which storages the plan clears. A storage
+is *cleared* when it is short today and ends the executed plan at `r_s = 0`.
+
+When the override is active and no storage is cleared, `_plan_group()` takes
+these steps:
+
+1. It calls `evaluate_group_gates(..., ignore_reserve=True)`. All other gates run
+   as before.
+2. It keeps that decision, with a reason that starts `reserve short on ... but no
+   plan clears it -- not moving disks for it`. The reason names every disk that
+   fits on no storage (`reserve.disks_fitting_nowhere()`).
+3. It stores the short storages in `GateDecision.unfixable_reserve_storages`.
+4. It reuses the same solve. A gate that stays closed returns a plan without
+   moves. A gate that opens (imbalance, capacity or split) continues to payback.
+
+The plan has no payback exemption in step 4, because it clears no storage. The
+status file still reports the current `Σ r_s`, so monitoring keeps warning.
+`show-load` shows the provisional verdict, because it does not solve.
+
+Example from a real bundle: VM 17891 has a 6.84 TiB disk. The reserve factor is
+2.25. The disk needs 6.84 + 2.25 × 6.84 = 22.23 TiB on one storage. Each storage
+holds 20 TiB. Whichever storage holds the disk stays short. Before this rule, the
+override opened the group on every run.

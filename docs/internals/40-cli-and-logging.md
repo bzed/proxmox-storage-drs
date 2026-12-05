@@ -221,11 +221,19 @@ leave behind. When a storage is still short there, the function returns an
 - whether the result is a proof (`proven`). Only a CBC solve with status
   `optimal` is a proof, because only its lexicographic stage 1 minimizes
   `Σ r_s` exactly;
-- every pinned disk on a short storage.
+- every pinned disk on a short storage;
+- every disk that fits on no storage with its own reserve
+  (`reserve.disks_fitting_nowhere()`). The human output prints one line for each.
+  `--json` prints them as `disks_fitting_nowhere`.
 
 The human output prints it as `⚠ unfixable shortfall: …` plus the pinned disks.
 `--json` prints it as `groups[].unfixable_shortfall` (`null` when nothing is
 short).
+
+A shortfall that no plan can clear does not force a group to `ACT` any more.
+`_plan_group()` withdraws the reserve override after the solve when the plan
+clears no storage (see `docs/internals/80-gates.md`). The gate line then says
+`reserve short on ... but no plan clears it`.
 
 Before this report existed, a shortfall that nothing could relieve could force
 a group to `ACT`. The group then printed its gate line, a `solver:` line and

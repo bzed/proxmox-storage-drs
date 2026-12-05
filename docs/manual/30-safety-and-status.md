@@ -13,6 +13,12 @@ These hold for every value of `execution.mode`. No setting can change them
   rather than breach `snapshot_reserve.factor` or `free_space.soft` on any
   storage. The reserve holds *during* a migration, not merely before and
   after it. It holds down to `free_space.hard`, never below.
+- **The tool never moves disks for a shortfall that it cannot clear.** Some
+  groups stay short whatever the tool does. A disk can need more room than any
+  storage has. The tool reports the shortfall and the disk. It plans no moves
+  for the shortfall, and it gives no payback exemption to a plan that only
+  trims it. This does not trade the reserve for balance: no plan raises the
+  shortfall of any storage.
 - **The tool never deletes anything automatically.** The tool reports an
   orphaned volume left by a failed move. The tool never removes it. The
   operator deletes.

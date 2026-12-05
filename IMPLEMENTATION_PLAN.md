@@ -1454,7 +1454,8 @@ declared:
    balance at the same weight, in the same stage, as a snapshot shortfall. The repair is *winning by
    construction*: no achievable balance gain can pay for a byte of it (§5.3's two solve paths).
 2. **It bypasses the gates.** §6's reserve override fires for a free-space violation exactly as for
-   a snapshot violation — safety is not subject to hysteresis, and neither is a mandate.
+   a snapshot violation — safety is not subject to hysteresis, and neither is a mandate — for as
+   long as a plan can clear it (see "An unsatisfiable requirement does not move disks" below).
 3. **It is exempt from payback.** §7.3's aggregate test does not apply to a plan that repairs: the
    repair is the requirement, and a cost/benefit test would let a large disk's mirror cost veto
    the very rule the operator configured. The exemption is **plan-level** — decided on the plan's
@@ -1545,17 +1546,27 @@ would make every plan infeasible for a storage that already satisfies its soft r
 A percentage of 100 or more never reaches that second rule: the grammar above rejects it at parse
 time.
 
-**An unsatisfiable requirement thrashes, and that is a deliberate cost.** A `soft` the group
-cannot reach (say `"30%"` on a cluster that is 85% full) bypasses the drift and imbalance gates on
-*every* run (§6), and a plan that reduces the shortfall — the best a saturated group can do — is
-payback-exempt (§7.3). Both anti-thrash mechanisms are disabled for
-exactly the case that recurs forever, leaving only `cooldown_per_disk` between successive repair
-attempts. That is accepted on purpose: the alternative is hysteresis on a safety property, which
-§6 already forbids for the snapshot reserve. The mitigations are the reporting ones — the
-unfixable-shortfall line of §9.5 names the byte amount every run, so an operator staring at a
-permanent WARN fixes the config or the cluster — and the fact that a plan that moves nothing
-costs only read queries. Do not "fix" this with a back-off timer without revisiting §6's
-no-hysteresis-on-safety rule first.
+**An unsatisfiable requirement does not move disks.** A `soft` the group cannot reach (say `"30%"`
+on a cluster that is 85% full), or a disk that fits on no storage together with its own reserve (a
+6.84 TiB disk at `factor: 2.25` needs 6.84 + 15.39 = 22.23 TiB on one storage, and every storage
+holds 20 TiB), leaves a shortfall that no plan can clear. Such a shortfall is permanent, so it must
+not be a reason to act. Earlier versions let it open §6's override on every run and exempted every
+plan that merely *trimmed* it from payback (§7.3) — a 200 GiB trim then exempted a 60-move plan with
+a payback ratio of −58, on every run. The rule is now about *clearing*, not trimming: a plan
+**clears** a storage when the storage is short today and ends the plan's executed endpoint at
+`r_s = 0`. Only a plan that clears at least one storage is a repair, with the override and the
+payback exemption that go with it (§6, §7.3). The override opens the group provisionally because
+nothing can tell before the solve whether a plan clears anything; `cli.py`'s plan builder solves
+once, and if no storage is cleared it withdraws the override, re-runs the other gates (drift,
+imbalance, capacity, split) on the same inputs and reuses the same solve. When one of those gates
+opens the group, the plan is judged by payback like any balance plan. When none does, the group
+gets **no action**, and the gate line says why. This is not hysteresis: there is no timer and no
+memory between runs; each run decides from that run's own solve. It also does not trade the
+reserve for balance — no plan may raise any storage's shortfall (the lexicographic solve is
+untouched). The report still names the byte amount and, for each disk that fits nowhere, the disk,
+what it needs on one storage and what the best storage holds (§9.5), so an operator fixes the
+config, the disk or the cluster. The status file's shortfall (§2.4) still reports the current
+`Σ r_s`, so monitoring keeps warning.
 
 `r_s` is a **repair slack**, not a licence to overfill. A storage can already be violating the
 reserve when the engine first runs (see the worked example in §14), and a hard `≤ C_s` would make
@@ -2261,6 +2272,16 @@ involved in a migration within `cooldown_per_storage` accepts no new incoming mo
 hysteresis, and neither is the free-space mandate: an admin's new VM on an overfull storage must be
 reacted to on the very next run, not once the workload has drifted 10%.
 
+**The override is withdrawn when no plan can clear the shortfall.** The gate cannot know that before
+the solve, so the override opens the group provisionally. After the solve, if the plan's executed
+endpoint clears no storage (a storage short today ends at `r_s = 0`; §5.3.1, §7.3), `cli.py`'s plan
+builder withdraws the override: it evaluates the gates again with the reserve override switched off
+(`evaluate_group_gates(..., ignore_reserve=True)`), reuses the same solve, and records the storages
+concerned in the gate's `unfixable_reserve_storages`. A group that no other gate opens gets "no
+action", and the gate line starts `reserve short on … but no plan clears it -- not moving disks for
+it`. A group that another gate opens (imbalance, capacity, split) is planned, but its plan gets no
+payback exemption. `show-load`'s gate preview does not solve and keeps the provisional verdict.
+
 ---
 
 ## 7. Migration cost and the payback rule
@@ -2431,9 +2452,14 @@ test:
 - the move violates the transient reserve invariant of section 8 → reject.
 
 **A plan that repairs is exempt from the aggregate test.** The trigger is the plan's *outcome*:
-its final assignment's `Σ r_s` is strictly below the current assignment's — the plan leaves the
-group with less reserve/free-space shortfall than it found, and no mirror cost may veto that
-(the Storage-DRS mandate). The "final assignment" is the **scheduled** one — the state the ordered
+the plan **clears** at least one storage — a storage that is short today ends the plan's executed
+endpoint at `r_s = 0` — and its final assignment's `Σ r_s` is strictly below the current
+assignment's. The plan leaves the group with less reserve/free-space shortfall than it found, and no
+mirror cost may veto that (the Storage-DRS mandate). Trimming a shortfall without clearing any
+storage is not a repair: a shortfall that no plan can clear is permanent, and exempting every plan
+that trims it would switch payback off for that group on every later run (§5.3.1; real bundle: a
+6.84 TiB disk needing 22.23 TiB on 20 TiB storages, a 200 GiB trim exempting a 60-move plan with
+ratio −58). The "final assignment" is the **scheduled** one — the state the ordered
 moves actually reach, `schedule_result.final_assignment`, the same R-02 distinction the payback
 benefit already draws (`cli.py` evaluates its `final_breakdown` against it, not against the
 solver's aspirational target): a partially deadlocked plan is scored on what it will really
@@ -2481,8 +2507,8 @@ with the outcome test plus the revert-test markers. The breadth cuts both ways, 
 side is a deliberate cost too: the trigger is one byte of shortfall reduction, so a plan that
 repairs by a byte while carrying expensive balance moves is exempt **in full** — the economic
 test is skipped for the whole plan, not prorated, and on a permanently-short cluster (§5.3.1's
-thrash paragraph) every shortfall-reducing plan is fully payback-exempt for as long as the
-shortfall stands. That is accepted for the same reason the narrower side is: the mandate does
+unfixable-requirement paragraph) a plan is exempt only while it clears a storage, so a shortfall
+that stays permanently above zero never exempts anything. That is accepted for the same reason the narrower side is: the mandate does
 not grade repairs by size — a partial repair is still the operator's configured requirement
 being met — and there is no principled way to price only part of a repairing plan, because the
 benefit is plan-level (§7.2's before→after on the whole assignment), so "price the balance
@@ -2494,7 +2520,7 @@ override already singles out, in fact: the outcome trigger is a **strict subset*
 can only fall if some storage's `used_s` or `Z_s` falls, which requires a disk to *leave* that
 storage — and a storage whose shortfall a move reduces was in violation when the move left it,
 so every outcome-exempt plan is also exempt under today's `has_reserve_override` and §6's
-override was already open for it. The change can only *remove* exemptions, never create one,
+override was already open for it, and the cleared-storage condition narrows it further. The change can only *remove* exemptions, never create one,
 which is what makes "deliberately narrower" a provable claim rather than a comparison. A repair
 that cannot finish inside `max_single_move_duration`, or that breaches the transient invariant,
 is rejected like any other move and the shortfall reported as unfixable.
@@ -3059,10 +3085,21 @@ that then moves nothing otherwise shows the breach once, in the gate line, and n
       144592:scsi0 on slow-a -- pending config change (unapplied)
 ```
 
+A disk that fits on no storage together with its own reserve (§5.3.1) gets one more indented line,
+before the pinned list: `17891:scsi1: needs 22.23 TiB on one storage (6.84 TiB + its reserve), the
+best storage (slow-a) holds 20.00 TiB -- lower reserve_factor/free_space for this group or shrink
+the disk`. The need counts the disk at its size on that storage, its own reserve
+`max(f_s · z, soft_s)` and `foreign_used_bytes`, so it is a lower bound of what the storage needs.
+When no plan can clear the shortfall (§6), the gate line itself says so and names these disks, and
+the group prints no moves unless another gate opened it.
+
 "No assignment … can close it" is claimed only for a CBC solve with status `optimal`, where stage 1
 of the lexicographic solve makes it a theorem; the heuristic's line says it is not proven. `--json`
 carries the same fact as `groups[].unfixable_shortfall`: `null`, or `total_bytes`, `by_storage`,
-`proven` and `pinned_blockers` (`disk_key`, `storage`, `reason`). It describes the solver and
+`proven`, `pinned_blockers` (`disk_key`, `storage`, `reason`) and `disks_fitting_nowhere`
+(`disk_key`, `vmid`, `size_bytes`, `needed_bytes`, `best_storage`, `best_capacity_bytes`). The
+group's `gate` object carries `unfixable_reserve_storages` (sorted storage ids, empty unless §6
+withdrew the override); the log event `payback_verdict` carries `cleared_storages`. It describes the solver and
 scheduler's endpoint; a move the hard per-move duration rule later refuses is reported by that
 rule's own line, and the status file's warning (§2.4) tracks the executed endpoint.
 
@@ -3704,7 +3741,7 @@ Holt-Winters.
 | Storage already violating the reserve | Soft slack `r_s` keeps the model feasible; violation bypasses gates and is scheduled first |
 | Storage holding several disks of one VM | The reserve is the largest per-VM footprint, all of that VM's disks there summed (§5.3.3) — one snapshot covers every disk at once. After the upgrade from the per-disk rule a storage can show a shortfall it did not have before; it is repaired like any other, so read `show-load` in dry-run first |
 | Large VM on one storage, plenty of space | The split rule (§5.3.3) spreads a VM above `snapshot_reserve.split_vm_footprint` so that no storage holds more of it than the cap, or the smallest peak the storages allow; the split gate (§6) opens the group for it; `null` switches it off |
-| Storage below its configured free-space requirement (`free_space.soft`, §5.3.1) | Same handling as a reserve violation: slack keeps the model feasible, the §6 override bypasses drift/imbalance, a repairing plan is payback-exempt (§7.3) and the *direct* repair — the move off the short storage — is scheduled first (§8.2 exception 1); an *indirect* repair, one that frees the space the direct repair needs, waits for the spec-only exception 2, as §14.8's second move shows; an unrepairable shortfall is reported with the byte amount |
+| Storage below its configured free-space requirement (`free_space.soft`, §5.3.1) | Same handling as a reserve violation: slack keeps the model feasible, the §6 override bypasses drift/imbalance while a plan can clear it, a plan that clears a storage is payback-exempt (§7.3) and the *direct* repair — the move off the short storage — is scheduled first (§8.2 exception 1); an *indirect* repair, one that frees the space the direct repair needs, waits for the spec-only exception 2, as §14.8's second move shows; an unrepairable shortfall is reported with the byte amount |
 | Group I/O-balanced but data concentrated on few storages | The capacity gate (§6) triggers planning anyway and the `δ` term (§5.4) does the spreading; it still honours cooldowns, payback and the transient invariant |
 | Plan's entire value is affinity repair (`Δimbalance ≈ 0`) | Affinity improvement counts in the payback benefit and tiny moves are payback-exempt (§7.2, §7.3); acting with near-zero balance benefit is a correct outcome, not a defect |
 | Two DRS instances running | Advisory lock in `state.json` plus a startup scan for in-flight `move_disk` UPIDs owned by the DRS user. The lock is node-local; only the UPID scan crosses the cluster (§11) |
