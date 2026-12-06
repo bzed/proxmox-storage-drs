@@ -1,3 +1,34 @@
+pve-storage-drs (0.1.24) trixie; urgency=medium
+
+  * UPGRADE NOTE: new option solver.fallback, default "none". When CBC
+    produces no plan for a group, the run now stops with exit code 1, moves
+    nothing and writes the error to the status file. Before, the tool
+    planned the group with the heuristic. Set "fallback: heuristic" under
+    solver: to keep the old behaviour. backend: auto on a host without
+    pulp still uses the heuristic, because that is backend selection, not
+    a fallback. A cbc program that cannot run is now logged as a warning
+    under backend: auto too.
+  * CBC stage 1 is split in two. Stage 1a proves the smallest reserve and
+    free-space shortfall. Stage 1b finds an assignment with that shortfall
+    and the fewest moves. Stage 2 starts from that assignment (a CBC warm
+    start), so it always has a valid plan to improve on. On a 545-disk
+    group this gives a plan in about 80 s instead of no plan at all.
+  * When stage 1a finds no solution in time, it runs again from the
+    current placement. One group can now take up to three times
+    solver.time_limit_seconds, and up to five times in this case.
+  * A CBC solve that stops at its time limit is now reported as "feasible",
+    not "optimal". A shortfall that CBC could not close in time is marked
+    "not proven" in the unfixable-shortfall report.
+  * The heuristic scores disk swaps only when no single move or VM
+    relocation improves the plan, on groups with more than 5000 swap pairs.
+    On a 545-disk group one iteration took about 209 s before.
+  * collect-testdata --replay of a bundle captured with a larger --step
+    than metrics.step now counts coverage on the bundle's own grid. Before,
+    every disk read as 33 % covered and got load 0, so the replayed plan
+    ran on zero loads. The bundle config.yaml now records solver.fallback.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Sun, 06 Dec 2026 19:03:05 +0100
+
 pve-storage-drs (0.1.23) trixie; urgency=medium
 
   * A reserve or free-space shortfall that the plan cannot clear no longer
