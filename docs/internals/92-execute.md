@@ -274,19 +274,21 @@ path. The retry below stays the backstop when the task list cannot be
 read.
 
 
-- `"skip"` (the default): the tool reports the move `"skipped"` and
-  continues with the rest of the plan.
-- `"abort"`: the tool reports it `"failed"` and sets
-  `MoveOutcome.always_stop`. `execute_plan()`'s stop condition checks that
-  flag *independently* of `execution.abort_on_failure`. A re-read of the
-  manual's own wording caught a real design bug here, before any test
-  existed. The manual describes `on_timeout: abort` as "abort **the run**."
-  That is a stronger and unconditional promise. It is distinct from
-  `abort_on_failure`'s general "stop after any plain task failure" policy.
-  That policy must still be respected on its own terms for an ordinary
-  `move_disk` failure. Folding both into one flag would have made
-  `abort_on_failure: false` silently defeat an operator's explicit
-  `on_timeout: abort` choice.
+- `"skip"` (the default): the tool reports the move `"skipped"`. The group
+  stops cleanly, and the next run plans again.
+- `"abort"`: the tool reports it `"failed"`, so the run exits `1`.
+
+`_lock_timeout_outcome()` builds both outcomes for both executors. It always
+sets `MoveOutcome.always_stop`. `_post_move_bookkeeping()` checks that flag
+*independently* of `execution.abort_on_failure`, which covers a plain
+`move_disk` failure only.
+
+An earlier version continued after `"skip"`. That was wrong. The later moves
+of a plan assume the earlier ones. If a locked disk stays, a later move can fill
+the storage that the disk had to leave. The live check before each move does
+not prevent this, because it compares against the hard free-space floor only.
+The next run pins the disks of a VM that is still locked, so one locked VM
+cannot block the group for ever.
 
 ## The `move_disk` task's own flock: a retry as the fallback under `min_wipe_seconds`
 

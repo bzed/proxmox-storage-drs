@@ -166,12 +166,13 @@ still runs on the VM does the same. This is typically the "Erase data" job
 the move would then fail with `can't lock file ... - got timeout`. Console sessions
 do not count. The tool applies the same wait, with the same timeout and the same
 `on_timeout` handling. `execution.locks.on_timeout` decides what happens at the
-timeout. `skip` (the default) reports the move as `skipped` and continues with the
-rest of the plan. `abort` reports it as `failed` and stops the *whole run*
-unconditionally. This one case ignores `execution.abort_on_failure` entirely. The
-words of the manual for `on_timeout: abort` are "abort the run". That is a
-distinct, stronger promise than the general policy "stop after any failed move",
-which still applies to an ordinary task failure.
+timeout. Both values stop the plan of the group, whatever
+`execution.abort_on_failure` says. The later moves depend on the move that did not
+run. Without it, they could fill a storage that the plan had to empty first. The
+next run plans again from the current state. `skip` (the default) reports the move
+as `skipped`, and the run is not a failure. `abort` reports it as `failed`, and
+the exit code is `1`. Moves that already run finish normally. The run continues
+with the other storage groups.
 
 ## Failure and `abort_on_failure`
 

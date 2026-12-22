@@ -3014,6 +3014,14 @@ before issuing move_disk for VM v:
         re-read lock
 ```
 
+Either `on_timeout` value **ends the group's plan**: `skip` cleanly (the move is `skipped`, the run is
+not a failure), `abort` as a failed move. The moves after it were chosen on the assumption that this
+one runs, so continuing without it can fill the very storage the locked disk was meant to leave, and
+§9.2's live check would not stop that: it tests `hard_s` only. No re-plan inside the run either — the
+wait has already lasted `wait_timeout` (hours); the next run starts from observed reality, with a
+still-locked VM pinned by (C2), so one stuck lock cannot block the group for good. Moves already in
+flight finish; other groups are independent and still run.
+
 Treat the value set as **open-ended**. Never whitelist "harmless" locks and proceed anyway: a future
 PVE version may add a value, and the failure mode of guessing wrong is a half-completed operation on
 someone else's backup. Any non-empty `lock` means wait. Log which lock was seen and for how long —
