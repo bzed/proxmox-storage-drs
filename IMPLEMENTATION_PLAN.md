@@ -1098,11 +1098,13 @@ VM shut down (out of scope — this tool never stops a VM, §1). So the policy i
    load remain accounted for in (C4)/(C5)/(C6); it is not demoted to a foreign volume.
 3. **Complain, every run, at WARN.** List each affected VM with its pinned bytes and pinned load,
    and the group total of both. A one-line "3 VMs skipped" is not enough: the operator needs to know
-   *which* snapshots to clear if that VM itself has to move. A pinned VM blocks nobody else: its bytes and load count where it is, and the plan moves other VMs, so the message must not claim that balancing is blocked. For an unreferenced volume the reason names it
-   (`storage:volume`, the first two and a count of the rest): it appears nowhere else the operator
-   looks — not in the VM config, not among the plan's disks — and it is usually the source copy a
-   move without "delete source" left behind. The tool never deletes it (§9.4); the operator checks
-   it and removes it by hand. The warning is the `snapshot_pinned` event, one per VM, followed by one
+   *which* snapshots to clear if that VM itself has to move. A pinned VM blocks nobody else: its
+   bytes and load count where it is, and the plan moves other VMs, so the message must not claim
+   that balancing is blocked. For an unreferenced volume the reason names it (`storage:volume`, the
+   first two and a count of the rest): it appears nowhere else the operator looks — not in the VM
+   config, not among the plan's disks — and it is usually the source copy a move without "delete
+   source" left behind. The tool never deletes it (§9.4); the operator checks it and removes it by
+   hand. The warning is the `snapshot_pinned` event, one per VM, followed by one
    `snapshot_pinned_total` for the group (§2.3). Only the snapshot and companion-volume pins are
    reported this way; the other pin reasons keep their place in `show-load` and `explain`.
 4. **Say when the goal has become unreachable.** If pinned load exceeds
