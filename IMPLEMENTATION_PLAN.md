@@ -1098,7 +1098,7 @@ VM shut down (out of scope — this tool never stops a VM, §1). So the policy i
    load remain accounted for in (C4)/(C5)/(C6); it is not demoted to a foreign volume.
 3. **Complain, every run, at WARN.** List each affected VM with its pinned bytes and pinned load,
    and the group total of both. A one-line "3 VMs skipped" is not enough: the operator needs to know
-   *which* snapshots to clear to unblock balancing. For an unreferenced volume the reason names it
+   *which* snapshots to clear if that VM itself has to move. A pinned VM blocks nobody else: its bytes and load count where it is, and the plan moves other VMs, so the message must not claim that balancing is blocked. For an unreferenced volume the reason names it
    (`storage:volume`, the first two and a count of the rest): it appears nowhere else the operator
    looks — not in the VM config, not among the plan's disks — and it is usually the source copy a
    move without "delete source" left behind. The tool never deletes it (§9.4); the operator checks
@@ -3139,7 +3139,7 @@ Group fc-tier1 — imbalance 255% (threshold 20%) → ACT
            plan repairs san-a's reserve (Σ r_s 2.5 → 0) — §7.3-exempt
 
   pinned (not movable this run):
-    106  snapshots present (2)      1.0 TiB  ℓ 0.9  on san-a  → clear snapshots to unblock
+    106  snapshots present (2)      1.0 TiB  ℓ 0.9  on san-a  → planned around; clear snapshots to make this VM movable
     107  locked: backup             0.5 TiB  ℓ 0.3  on san-b  → waited 0s, re-check next run
     109  excluded by tag no-drs     0.2 TiB  ℓ 0.0  on san-c
   pinned load 1.2 of 8.6 (14%, warn at 25%);  best achievable spread given pins: 44.6%

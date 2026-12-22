@@ -1927,9 +1927,12 @@ def _pin_action_hint(reason: str | None) -> str | None:
     if reason is None:
         return None
     if reason.startswith(SNAPSHOT_PIN_REASON_PREFIX):
-        return "clear snapshots to unblock"
+        return "planned around; clear snapshots to make this VM movable"
     if reason.startswith(COMPANION_PIN_REASON_PREFIX):
-        return "check that volume and, if it is a leftover copy, delete it by hand to unblock"
+        return (
+            "planned around; check that volume and, if it is a leftover copy, delete it by hand "
+            "to make this VM movable"
+        )
     if reason.startswith("cooldown:"):
         return "re-check next run"
     if reason.startswith("locked:"):
@@ -2772,8 +2775,8 @@ def _log_snapshot_pins(group: Group, load_by_key: Mapping[str, float] | None) ->
         pinned_bytes = sum(d.size_bytes for d in disks)
         pinned_load = load_of(disks)
         logger.warning(
-            "group %s: VM %s(%d) is pinned, %s, %d disks, %s%s -- clear the cause to unblock "
-            "balancing",
+            "group %s: VM %s(%d) cannot move, %s, %d disks, %s%s -- it stays where it is and "
+            "the plan moves other VMs instead",
             group.name,
             disks[0].vm_name,
             vmid,

@@ -64,7 +64,7 @@ When the tool cannot measure the load, `pinned_load` is `null` and the byte
 figures stay.
 
 ```
-group fc-tier1: VM web1(101) is pinned, snapshots present (2), 2 disks, 3.00 TiB, load 1.000 -- clear the cause to unblock balancing
+group fc-tier1: VM web1(101) cannot move, snapshots present (2), 2 disks, 3.00 TiB, load 1.000 -- it stays where it is and the plan moves other VMs instead
 group fc-tier1: 1 VMs pinned by snapshots or companion volumes, 2 disks, 3.00 TiB, load 1.000
 ```
 

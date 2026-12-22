@@ -2870,12 +2870,15 @@ def test_fragmented_vms_uses_the_final_assignment_when_one_was_computed() -> Non
 def test_pin_action_hint_names_something_to_do_only_when_there_is_something() -> None:
     """Section 9.5's own example: a standing policy exclusion carries no
     hint (there is nothing to "unblock"), everything else does."""
-    assert cli._pin_action_hint("snapshots present (2)") == "clear snapshots to unblock"
     assert (
-        cli._pin_action_hint(
-            "unreferenced companion volume s:vm-1-disk-1 (snapshot chain or orphan)"
-        )
-        == "check that volume and, if it is a leftover copy, delete it by hand to unblock"
+        cli._pin_action_hint("snapshots present (2)")
+        == "planned around; clear snapshots to make this VM movable"
+    )
+    assert cli._pin_action_hint(
+        "unreferenced companion volume s:vm-1-disk-1 (snapshot chain or orphan)"
+    ) == (
+        "planned around; check that volume and, if it is a leftover copy, "
+        "delete it by hand to make this VM movable"
     )
     assert cli._pin_action_hint("cooldown: moved recently, 5.0m left") == "re-check next run"
     assert cli._pin_action_hint("locked: backup") == "re-check next run once the lock releases"
@@ -2961,7 +2964,7 @@ def test_render_group_explain_human_shows_pins_fragmentation_and_objective(
     assert "san-a" in text and "san-b" in text  # the group's own storages, not just pins
     assert "pinned (not movable this run):" in text
     assert "web01(101):scsi1" in text and "snapshots present (1)" in text
-    assert "clear snapshots to unblock" in text
+    assert "planned around; clear snapshots to make this VM movable" in text
     assert "db01(102):scsi0" in text and "locked: backup" in text
     assert "re-check next run once the lock releases" in text
     assert "cannot fully consolidate:" in text
@@ -3053,7 +3056,10 @@ def test_render_explain_json_includes_objective_pins_fragmentation_and_pinned_lo
     assert out["pinned_load"]["warn_fraction"] == 0.25
     assert out["pinned_load"]["fraction"] == pytest.approx(2 / 3)
     pinned_by_key = {d["disk_key"]: d for d in out["pinned_disks"]}
-    assert pinned_by_key["101:scsi1"]["action_hint"] == "clear snapshots to unblock"
+    assert (
+        pinned_by_key["101:scsi1"]["action_hint"]
+        == "planned around; clear snapshots to make this VM movable"
+    )
     assert pinned_by_key["102:scsi0"]["action_hint"] == "re-check next run once the lock releases"
 
 
