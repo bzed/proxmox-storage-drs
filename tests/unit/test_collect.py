@@ -1048,7 +1048,9 @@ def test_capture_bundle_records_pve_failure_without_aborting(tmp_path: Path) -> 
 
 def test_capture_bundle_manifest_never_carries_real_date(tmp_path: Path) -> None:
     bundle = capture(tmp_path)
-    manifest_text = json.dumps(bundle.manifest)
+    # The fingerprint is random hex, so it contains "2026" by chance in about 1 run in 1000.
+    fingerprint = bundle.manifest["salt_fingerprint"]
+    manifest_text = json.dumps(bundle.manifest).replace(fingerprint, "")
     assert "2026" not in manifest_text
     assert "synthetic_now_epoch" in bundle.manifest["capture"]
 
