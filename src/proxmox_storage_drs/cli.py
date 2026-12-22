@@ -67,6 +67,7 @@ from proxmox_storage_drs.heuristic import (
     Assignment,
     ObjectiveBreakdown,
     best_single_disk_alternative,
+    break_even_disk_tib,
     evaluate_assignment,
     group_average_fill,
     group_average_utilization,
@@ -1395,8 +1396,9 @@ def _render_unfixable_shortfall_lines(
 
 def _capacity_gate_hint(objective: ObjectiveConfig | None) -> str:
     """The second "no moves made" line for a capacity-gated group (section 9.5): names beta,
-    gamma and delta and prints the break-even disk size ``X* = beta / (2 delta - gamma)`` TiB,
-    the smallest disk whose move the data-spread term can pay for, or says that no disk can."""
+    gamma and delta and prints the break-even disk size ``X*``
+    (``heuristic.break_even_disk_tib()``), the smallest disk whose move
+    the data-spread term can pay for, or says that no disk can."""
     tail = (
         "raise objective.delta_capacity_spread or lower objective.beta_move_count to spread "
         "data more aggressively, or raise gates.capacity_spread_threshold (null disables it) "
@@ -1411,16 +1413,17 @@ def _capacity_gate_hint(objective: ObjectiveConfig | None) -> str:
     beta = objective.beta_move_count
     gamma = objective.gamma_move_bytes_per_tib
     delta = objective.delta_capacity_spread
-    if 2 * delta <= gamma:
+    x_star_tib = break_even_disk_tib(objective)
+    if x_star_tib is None:
         reach = (
             f"delta {delta:g} per TiB is at most half of gamma {gamma:g}, so no disk of any "
             "size can pay for its move"
         )
     else:
-        x_star_gib = beta / (2 * delta - gamma) * 1024
         reach = (
-            f"with beta {beta:g} per move, gamma {gamma:g} and delta {delta:g} per TiB only a "
-            f"disk larger than X* = {x_star_gib:.0f} GiB can pay for its move"
+            f"with beta {beta:g} per move of 512 GiB or more, gamma {gamma:g} and "
+            f"delta {delta:g} per TiB only a disk larger than "
+            f"X* = {x_star_tib * 1024:.0f} GiB can pay for its move"
         )
     return f"    {head}: {reach}; {tail}"
 
@@ -1446,8 +1449,8 @@ def _render_plan_no_moves_lines(
     involved: the capacity gate opens a group whose I/O may already be
     balanced, so the data-spread term (``objective.delta_capacity_spread``)
     is the only thing that can pay for a move. It is priced per TiB, so a disk
-    pays for its move only above ``X* = beta / (2 delta - gamma)`` (about
-    270 GiB at the defaults); the line prints ``X*`` for the configured
+    pays for its move only above ``X*`` (about 54 GiB at
+    the defaults); the line prints ``X*`` for the configured
     weights."""
     if not decision.act or schedule_result.order or schedule_result.deadlocked:
         return []

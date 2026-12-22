@@ -6,13 +6,25 @@ happens when no order exists?
 
 This page describes `proxmox_storage_drs/schedule.py`.
 
-## One loop, reusing `heuristic.py`'s objective for the ratio
+## One loop: urgent moves first, then the smallest disk
 
 `order_moves()` implements section 8.2's pseudocode directly. While there are
 pending moves, the loop finds the ones that are transient-feasible right now.
-It schedules the best of them by persistent-objective-reduction-per-byte.
-Moves that resolve a currently-violating storage win outright, regardless of
-that ratio. The loop applies the move, then repeats.
+It picks one of them, applies it, then repeats. The pick has three tiers:
+
+1. Moves that leave a storage in violation of its reserve or free space.
+2. Moves that leave a storage which a blocked pending move wants to enter.
+3. All other moves.
+
+Tiers 1 and 2 are urgent. They rank by persistent-objective reduction per byte.
+Tier 3 ranks by size, smallest disk first. A short copy is less exposed to a lock
+or a closing time window. An interrupted run has then completed more moves. The
+cost is that the relief from a large disk comes late. With
+`execution.max_migrations_per_run`, it can come in a later run.
+
+In tier 3, a move that does not lower the persistent objective on its own waits
+for the moves that do. One half of a swap is such a move. Without this rule, a
+run that stops early could leave the group worse than before.
 
 "Persistent-objective reduction" sums the `alpha`, `delta`, `kappa*w_v`
 **and** `mu` terms. `mu` is the large-VM split excess. These are the parts of
@@ -35,7 +47,8 @@ assignment the solver already chose.
 
 ## `cost_m` is `z_d` — except below `tiny_disk_bytes`, where it is `0`
 
-Section 8.2's ratio is "persistent-objective reduction / `cost_m`".
+For urgent moves, section 8.2's ratio is "persistent-objective reduction /
+`cost_m`".
 
 `cost_m` here is simply the disk's size in bytes. It is not `payback.py`'s
 real duration-based cost. That cost is mirror time plus, when `saferemove` is
@@ -64,9 +77,9 @@ free value, delivered before anything pays."
 
 This is not merely a fall back to raw reduction. Raw reduction would not
 necessarily beat a competing large candidate's own high ratio. A zero-cost
-move is ranked ahead of *every* nonzero-cost one outright. A tiny
+move is ranked ahead of *every* nonzero-cost one of its tier outright. A tiny
 `efidisk0`/`tpmstate0` reunion is always scheduled before a real migration
-that happens to reduce the objective by more in absolute terms.
+of the same tier that happens to reduce the objective by more in absolute terms.
 
 That includes the larger disks of the small disk's *own* VM. The choice is
 deliberate. A small disk's mirror and wipe take seconds. A large disk's source
@@ -199,14 +212,9 @@ when `order_moves()` scheduled every move a plan proposed.
   provably run together. The module instead leaves that entirely to
   `execute.py`'s own strict-FIFO launch discipline. That scheduling-time
   optimization is not implemented.
-- **Ordering priority 2** ("moves that free space a later move needs") and
-  **staging** (section 8.3 option 1). Both are refinements over a plan that is
-  already feasible and safe without them. Priority 2 only affects how well a
-  plan front-loads its value if interrupted. Staging only helps in a genuine
-  pebble-motion deadlock. Omitting them can only make this module report a
-  deadlock in a case a more sophisticated scheduler would have found a way
-  through. Omitting them can never make
-  this module produce an order that it considers safe but that is not safe.
+- **Staging** (section 8.3 option 1). It parks a disk on another storage for a time,
+  to resolve a deadlock. Without it, the scheduler can report a deadlock where a
+  way through exists. It never produces an unsafe order.
 - **Cooldowns**. `order_moves()` takes no cooldown input. The gates and the
   solvers apply cooldowns before a plan exists (`80-gates.md`,
   `90-heuristic.md`). `state.json` stores them after a run (`15-state.md`).

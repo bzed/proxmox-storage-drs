@@ -21,7 +21,7 @@ It never moves a guest. It moves individual disks between storages. The command 
 The tool balances **disk I/O load across configurable groups of shared storages**. A group holds
 LVM/FC storage, Ceph RBD, or any other shared storage type PVE supports. The tool live-migrates
 individual VM disks between storages within a group. It guarantees a snapshot free-space reserve.
-It performs as few migrations as possible.
+It keeps the number of migrations low, and it moves small disks first.
 
 ---
 

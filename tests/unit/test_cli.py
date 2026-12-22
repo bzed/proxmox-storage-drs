@@ -4801,8 +4801,8 @@ def test_a_capacity_gated_empty_plan_names_the_two_weights_that_decided_it() -> 
     )
     assert lines[0].startswith("  no moves made: keeping the current placement scores best")
     assert "objective.delta_capacity_spread" in lines[1]
-    # X* = beta / (2 delta - gamma) = 0.25 / (1.0 - 0.05) TiB, about 269 GiB
-    assert "X* = 269 GiB" in lines[1]
+    # X* = 0.2 beta / (2 delta - gamma) = 0.05 / (1.0 - 0.05) TiB, about 54 GiB
+    assert "X* = 54 GiB" in lines[1]
     assert "gates.capacity_spread_threshold" in lines[1]
 
 

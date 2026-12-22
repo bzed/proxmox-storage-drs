@@ -113,8 +113,14 @@ The tool pins a disk whose move would take longer than
 over the limit would carry the suffix
 `⚠ exceeds migration.max_single_move_duration`, and the plan would fail.
 
-The scheduler orders some moves first *regardless* of their ratio. It does so
-when the storage a move leaves currently breaches its snapshot reserve or its
+The smallest disk moves first. A short copy is less likely to meet a lock or the
+end of a time window. If the run stops early, more moves are complete. The large
+disks, and most of the relief for a full storage, come later in the run. A move
+that only helps together with another move waits until the other moves are done.
+
+Two kinds of move go before the small disks. One kind makes room on a storage that
+another move of the plan needs to enter. The other kind comes before all others.
+It applies when the storage a move leaves currently breaches its snapshot reserve or its
 configured `free_space.soft` requirement. `free_space.soft` is the capacity a
 storage must always keep free. The requirement is the larger of two values: `snapshot_reserve.factor`
 times the largest footprint of one VM on the storage (the sum of its disks
@@ -197,7 +203,7 @@ explains it, `plan` and `apply` say so:
 Group tier1 → ACT: capacity spread 112.2% meets or exceeds gates.capacity_spread_threshold (25.0%) -- acting now regardless of I/O drift/imbalance
   solver: cbc (optimal)
   no moves made: keeping the current placement scores best under the configured objective weights -- the gate decides that a group is planned, not that the plan must move something (explain shows the closest rejected move and why)
-    the capacity gate opened this group: with beta 0.25 per move, gamma 0.05 and delta 0.5 per TiB only a disk larger than X* = 269 GiB can pay for its move; raise objective.delta_capacity_spread or lower objective.beta_move_count to spread data more aggressively, or raise gates.capacity_spread_threshold (null disables it) to stop planning for it
+    the capacity gate opened this group: with beta 0.25 per move of 512 GiB or more, gamma 0.05 and delta 0.5 per TiB only a disk larger than X* = 54 GiB can pay for its move; raise objective.delta_capacity_spread or lower objective.beta_move_count to spread data more aggressively, or raise gates.capacity_spread_threshold (null disables it) to stop planning for it
 ```
 
 Under `solver: cbc (optimal)` "scores best" is proven. Under
