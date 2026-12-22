@@ -1,3 +1,23 @@
+pve-storage-drs (0.1.26) trixie; urgency=medium
+
+  * objective.beta_move_count now depends on the size of the disk. A disk
+    of 512 GiB or more pays all of it, a smaller disk pays in proportion,
+    and at least 20 %. At the defaults a disk now moves for data spread
+    alone from about 54 GiB, before from about 270 GiB. A full storage
+    whose large disks cannot move (snapshots, or too slow to move) no
+    longer stays full for that reason. Plans contain more, shorter moves.
+  * New order of the moves in a plan. Moves that repair the snapshot reserve
+    or the free space of a storage still come first. Then come moves that
+    make room for a blocked move, then all others, smallest disk first. A
+    move that makes the balance worse on its own waits for the others.
+    In auto mode, a low execution.max_migrations_per_run can leave the large
+    disks to a later run.
+  * The warning about a VM with snapshots or a leftover volume no longer
+    says that it blocks balancing. The VM stays where it is, and the plan
+    moves other VMs. explain says "planned around".
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 22 Dec 2026 15:32:26 +0100
+
 pve-storage-drs (0.1.25) trixie; urgency=medium
 
   * Do not plan around a move that takes longer than
