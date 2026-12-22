@@ -714,7 +714,7 @@ the tool plans the group. The objective decides whether anything moves. On
 a group whose I/O is already balanced, only
 `objective.delta_capacity_spread` can pay for a move. That weight is a
 price per TiB. A disk pays for its own move once it is larger than a
-break-even size (about 270 GiB at the defaults; the entry for that weight
+break-even size (about 54 GiB at the defaults; the entry for that weight
 derives it). When the only disks that would help are smaller, `plan`
 reports `→ ACT` followed by `no moves made`. The line names
 `objective.beta_move_count`,
@@ -950,7 +950,7 @@ minimizes one weighted sum, evaluated per group:
 
 ```
   alpha_spread            * (imbalance: summed deviation of each storage's utilization from the group's target)
-+ beta_move_count         * (number of migrations)
++ beta_move_count         * (number of migrations, a small disk counts for less)
 + gamma_move_bytes_per_tib * (TiB actually migrated)
 + kappa_vm_affinity       * (VM disk fragmentation, I/O-weighted — see below)
 + delta_capacity_spread   * (data spread: TiB by which each storage's data is off its capacity-proportional share, summed)
@@ -961,8 +961,9 @@ minimizes one weighted sum, evaluated per group:
 The first six terms are calibrated to share one scale. The unit is
 average in-flight I/O per storage (see `metrics.read_time_ns` above).
 That is what makes the weights directly comparable. At the defaults, a
-migration must reduce the summed imbalance by at least 0.25 requests just to
-cover its own `beta_move_count` cost. Its `gamma_move_bytes_per_tib` and
+migration of a disk of 512 GiB or more must reduce the summed imbalance by at least
+0.25 requests just to cover its own `beta_move_count` cost. For a disk of 100 GiB
+or less, that figure is 0.05 requests. Its `gamma_move_bytes_per_tib` and
 `kappa_vm_affinity` costs come on top. The separate payback test
 (`migration.payback_ratio` above) also comes afterwards.
 Each term is explained, with its own default and worked numbers, in its
@@ -986,8 +987,9 @@ Weight, default `1.0`.
 Weight on the imbalance term. The term sums each storage's deviation from
 the group's target utilization. See `objective` above for where this term
 sits in the full objective. The default `1.0` stands against the default
-`beta_move_count: 0.25`. So a migration must reduce that sum by at least
-0.25 requests to be worth making at all.
+`beta_move_count: 0.25`. So a migration of a disk of 512 GiB or more must reduce
+that sum by at least 0.25 requests to be worth making at all. A smaller disk
+needs less, down to 0.05 requests.
 
 ### `objective.beta_move_count`
 
@@ -1000,12 +1002,30 @@ desired (see the "Requirement interpretation" note in
 `IMPLEMENTATION_PLAN.md`). Raising this weight trades balance quality for
 fewer, larger moves.
 
+The size of the disk scales the penalty. A small disk moves quickly, and a
+short copy is less likely to fail. So a small disk pays less:
+
+| Disk size | Share of the penalty | Penalty at the default |
+|---|---|---|
+| 512 GiB or more | 100 % | 0.25 |
+| 256 GiB | 50 % | 0.125 |
+| about 102 GiB or less | 20 % | 0.05 |
+
+Between 102 GiB and 512 GiB the share is the size divided by 512 GiB. The
+share never falls below 20 %. Each move locks the VM and leaves a source volume
+to clean up, whatever its size. The minimum keeps the tool from planning many
+moves that gain almost nothing. A disk below `migration.tiny_disk_bytes` pays no
+penalty.
+
+Too high keeps disks in place, and the storages stay uneven. Too low plans many
+moves for a small gain.
+
 ### `objective.gamma_move_bytes_per_tib`
 
 Weight per TiB, default `0.05`.
 
 Penalty per TiB actually migrated, biasing against moving large disks
-specifically (as opposed to `beta_move_count`, which only counts moves).
+specifically. `beta_move_count` stops growing at 512 GiB. This penalty does not.
 
 ### `objective.kappa_vm_affinity`
 
@@ -1040,9 +1060,10 @@ not a sum over storages. The reserve a storage needs is driven by the
 largest footprint on it.
 
 Moving a disk off the fullest storage lowers the excess by up to the disk's
-size. The move costs `beta_move_count + gamma_move_bytes_per_tib × TiB`. If
+size. The move costs its share of `beta_move_count`, plus
+`gamma_move_bytes_per_tib × TiB`. If
 the move opens a storage the VM did not use yet, it also costs
-`kappa_vm_affinity`. At the defaults, a move pays above about 0.26 TiB onto
+`kappa_vm_affinity`. At the defaults, a move pays above about 54 GiB onto
 a storage the VM already uses. It pays above about 0.79 TiB onto a new one.
 A VM made of many small disks splits more reluctantly than one with a few
 large disks. Raise the weight to split harder.
@@ -1071,14 +1092,18 @@ of data from a storage that has too much to one that has too little removes
 two TiB of deviation (one at each end). The move earns
 `2 × delta_capacity_spread`, which is `1.0` at the default. This gain holds
 whether the group holds 5 TiB or 500. A disk of `X` TiB pays for its move
-when that gain exceeds its cost, `beta_move_count + gamma_move_bytes_per_tib × X`.
+when that gain exceeds its cost. The cost is the disk's share of `beta_move_count`,
+plus `gamma_move_bytes_per_tib × X`. A disk of about 102 GiB (0.1 TiB) or less pays
+20 % of `beta_move_count`.
 This gives a break-even size
 
 ```
-X* = beta_move_count / (2 × delta_capacity_spread − gamma_move_bytes_per_tib)  TiB
+X* = 0.2 × beta_move_count / (2 × delta_capacity_spread − gamma_move_bytes_per_tib)  TiB
 ```
 
-At the defaults that is `0.25 / (1.0 − 0.05) ≈ 0.263 TiB`, about 270 GiB.
+At the defaults that is `0.05 / (1.0 − 0.05) ≈ 0.053 TiB`, about 54 GiB. If the
+formula gives more than 0.1 TiB, the 20 % share no longer applies. Then use the
+formula without the factor `0.2`.
 Larger disks that sit on an over-full storage and have somewhere to go pay
 for their own move. Smaller disks move only when something else moves them
 anyway, such as their VM's other disks or the I/O balance. When
@@ -1095,9 +1120,12 @@ decides.
 
 **Choosing a value.** Decide the smallest disk you want moved purely for
 data spread, `X_min`. Then set
-`delta_capacity_spread = (beta_move_count / X_min + gamma_move_bytes_per_tib) / 2`.
-For `X_min = 100 GiB` (about 0.098 TiB) that is about `1.3`. For
-`X_min = 1 TiB` it is `0.15`.
+`delta_capacity_spread = (share × beta_move_count / X_min + gamma_move_bytes_per_tib) / 2`,
+with `X_min` in TiB. The share is `0.2` for an `X_min` up to 0.1 TiB. It is `1` for an
+`X_min` of 0.5 TiB or more. For `X_min = 30 GiB` (about 0.029 TiB) that is about
+`0.88`. For `X_min = 100 GiB` it is about `0.28`. For `X_min = 1 TiB` it is `0.15`.
+An `X_min` between 0.1 and 0.5 TiB is not possible. In that range the cost grows as
+fast as the gain.
 
 Too high moves many small disks for little gain. Every TiB of spread now
 outweighs more of the I/O term, so data evenness can override I/O evenness.
@@ -1305,7 +1333,8 @@ Integer `>= 1`, default `5`.
 
 A ceiling on how many moves one invocation executes. The ceiling is
 independent of how many the plan contains. The remainder waits for the next
-run. This applies in `auto` mode only. `dry-run` and `confirm` execute or
+run. The smallest disks move first, so a low ceiling can leave the large disks
+to later runs. Raise the ceiling if a full storage empties too slowly. This applies in `auto` mode only. `dry-run` and `confirm` execute or
 report the whole plan regardless. The budget is shared across every group
 the run visits. It is not reset per group.
 

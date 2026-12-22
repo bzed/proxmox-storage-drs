@@ -272,7 +272,7 @@ def test_reserve_resolving_move_is_scheduled_before_a_non_resolving_one() -> Non
     assert [m.disk_key for m in result.order] == ["101:scsi0", "102:scsi0"]
 
 
-def test_ordering_prefers_the_larger_persistent_reduction_once_delta_matters() -> None:
+def test_urgent_moves_rank_by_the_larger_persistent_reduction_once_delta_matters() -> None:
     """REVIEW.md AA-04: section 8.2 was revised to rank candidates by "the
     alpha and delta terms of section 5.4 -- the parts whose improvement
     persists", not by imbalance (alpha) alone -- but `order_moves()` kept
@@ -286,9 +286,10 @@ def test_ordering_prefers_the_larger_persistent_reduction_once_delta_matters() -
     data-spread term is priced in absolute TiB (section 5.3 (C7)) every TiB moved
     toward the targets earns the same ``2 * delta``; the flip therefore needs a
     move that overshoots: ``c`` is small enough that 102's 3.9 TiB lands past its
-    share, so it earns less per TiB than 101's move into ``b``."""
+    share, so it earns less per TiB than 101's move into ``b``. ``a`` is short of its
+    free space throughout: only such urgent moves rank by reduction per byte."""
     storages = (
-        make_storage("a", capacity_tib=27.0, foreign_used_tib=10.0),
+        make_storage("a", capacity_tib=27.0, foreign_used_tib=10.0, free_space_soft_bytes=20 * TIB),
         make_storage("b", capacity_tib=23.5),
         make_storage("c", capacity_tib=12.0),
     )
@@ -324,11 +325,13 @@ def test_tiny_disk_bytes_ranks_a_zero_cost_move_first_regardless_of_its_own_redu
     exemption, it ranks first purely on that larger persistent_reduction
     per byte. Covering only 301:efidisk0's 1 MiB (not 302:efidisk0's 4 MiB)
     with tiny_disk_bytes must still put it first: a zero-cost move beats
-    any nonzero-cost one outright, not merely by comparing magnitudes."""
+    any nonzero-cost one outright, not merely by comparing magnitudes.
+    san-b and san-c are short of free space, so both moves are urgent and
+    rank by reduction per byte."""
     storages = (
         make_storage("san-a", capacity_tib=80.0),
-        make_storage("san-b", capacity_tib=80.0),
-        make_storage("san-c", capacity_tib=80.0),
+        make_storage("san-b", capacity_tib=80.0, free_space_soft_bytes=80 * TIB),
+        make_storage("san-c", capacity_tib=80.0, free_space_soft_bytes=80 * TIB),
     )
     disks = [
         make_disk("301:scsi0", 1.0, "san-a"),
@@ -358,6 +361,61 @@ def test_tiny_disk_bytes_ranks_a_zero_cost_move_first_regardless_of_its_own_redu
 
     with_exemption = order_moves(group, target, loads, objective, tiny_disk_bytes=2 * 1024 * 1024)
     assert with_exemption.order[0].disk_key == "301:efidisk0"  # zero cost wins outright
+
+
+def _spread_only() -> ObjectiveConfig:
+    return ObjectiveConfig(kappa_vm_affinity=0.0, delta_capacity_spread=0.5)
+
+
+def test_moves_that_are_not_urgent_run_smallest_disk_first() -> None:
+    """Section 8.2: the 2 TiB move earns the most, and 2:scsi0 the most per byte (it is
+    the busy disk), but size alone decides the order."""
+    disks = tuple(
+        make_disk(f"{vmid}:scsi0", size, "full")
+        for vmid, size in ((1, 2.0), (2, 1.0), (3, 0.1), (4, 0.5), (5, 4.0))
+    )
+    group = Group("g", (make_storage("full", 40.0), make_storage("empty", 40.0)), disks)
+    target = {f"{v}:scsi0": "empty" for v in (1, 2, 3, 4)}
+    loads = {d.key: 0.1 for d in disks} | {"2:scsi0": 0.3}
+
+    result = order_moves(group, target, loads, _spread_only())
+
+    assert [m.vmid for m in result.order] == [3, 4, 2, 1]
+
+
+def test_a_move_that_only_helps_as_part_of_a_swap_waits() -> None:
+    """The small disk goes from the emptier to the fuller storage, which is worse on its
+    own. If the run stops after one move, the group must not be worse than before."""
+    disks = (make_disk("1:scsi0", 0.5, "b"), make_disk("2:scsi0", 2.0, "a"))
+    storages = (make_storage("a", 40.0, foreign_used_tib=3.0), make_storage("b", 40.0))
+    group = Group("g", storages, disks)
+    target = {"1:scsi0": "a", "2:scsi0": "b"}
+
+    result = order_moves(group, target, {"1:scsi0": 0.0, "2:scsi0": 0.0}, _spread_only())
+
+    assert [m.vmid for m in result.order] == [2, 1]
+
+
+def test_a_move_that_makes_room_for_a_blocked_move_goes_first() -> None:
+    """Section 8.2 priority 2: 3:scsi0 cannot enter "b" until 2:scsi0 has left it. So
+    2:scsi0 runs before the smaller 1:scsi0, which nothing waits for."""
+    disks = (
+        make_disk("1:scsi0", 0.1, "a"),
+        make_disk("2:scsi0", 2.0, "b"),
+        make_disk("3:scsi0", 3.0, "a"),
+    )
+    storages = (
+        make_storage("a", 40.0, reserve_factor=0.0),
+        make_storage("b", 4.0, reserve_factor=0.0),
+        make_storage("c", 40.0, reserve_factor=0.0),
+    )
+    group = Group("g", storages, disks)
+    target = {"1:scsi0": "c", "2:scsi0": "c", "3:scsi0": "b"}
+
+    result = order_moves(group, target, {d.key: 0.0 for d in disks}, _spread_only())
+
+    assert not result.deadlocked
+    assert [m.vmid for m in result.order] == [2, 1, 3]
 
 
 # ----------------------------------------------------- the shortfall never rises (AI-01)

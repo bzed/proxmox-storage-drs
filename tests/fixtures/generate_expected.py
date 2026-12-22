@@ -426,6 +426,11 @@ def fragmentation(f: Fixture, assign: Assignment) -> float:
 # --------------------------------------------------------------------------- #
 
 
+def move_charge(size_tib: float) -> float:
+    """Section 5.4's phi(z): full from 0.5 TiB, proportional below, at least a fifth."""
+    return min(1.0, max(0.2, size_tib / 0.5))
+
+
 def objective_nonreserve(f: Fixture, assign: Assignment, beta: float, delta: float) -> float:
     """The section 5.4 objective without the reserve term. `beta`/`gamma`
     range over `D^big` only (moved disks at or above `tiny_disk_bytes`,
@@ -435,7 +440,7 @@ def objective_nonreserve(f: Fixture, assign: Assignment, beta: float, delta: flo
     big_moved = [k for k in moved if f.size[k] >= f.tiny_disk_tib]
     return float(
         f.objective["alpha_spread"] * E_of(f, assign)
-        + beta * len(big_moved)
+        + beta * sum(move_charge(f.size[k]) for k in big_moved)
         + f.objective["gamma_move_bytes_per_tib"] * sum(f.size[k] for k in big_moved)
         + f.objective["kappa_vm_affinity"] * fragmentation(f, assign)
         + delta * F_of(f, assign)
@@ -606,10 +611,18 @@ def order_moves(
         if not feasible:
             raise Deadlock(f"no feasible move among {sorted(pending)}")
         violating = {s for s, v in st.items() if v["violates_reserve"]}
-        prio = [k for k in feasible if state[k] in violating] or feasible
+        blocked_targets = {target[k] for k in pending if k not in feasible}
+        urgent = [k for k in feasible if state[k] in violating] or [
+            k for k in feasible if state[k] in blocked_targets
+        ]
 
-        def ratio(k: str, _state: Assignment = state) -> float:
-            # Section 8.2's revised ranking: "the alpha, delta and kappa*w
+        is_urgent = bool(urgent)
+
+        def rank(
+            k: str, _state: Assignment = state, _urgent: bool = is_urgent
+        ) -> Tuple[float, float, float]:
+            # Section 8.2: an urgent move ranks by value per cost, every other move
+            # smallest disk first. The value: "the alpha, delta and kappa*w
             # terms of section 5.4 -- the parts whose improvement persists;
             # beta/gamma are one-time costs." A move below tiny_disk_bytes
             # (cost 0) ranks first outright -- "free value, delivered
@@ -627,9 +640,12 @@ def order_moves(
                 + f.mu * (excess_of(f, _state) - excess_of(f, nxt))
             )
             c = cost(f, k)
-            return float("inf") if c == 0.0 else persistent_reduction / c
+            if _urgent:
+                return (float("inf") if c == 0.0 else persistent_reduction / c, 0.0, 0.0)
+            improves = c == 0.0 or persistent_reduction > 1e-9
+            return (float(improves), -f.size[k], persistent_reduction)
 
-        pick = max(prio, key=ratio)
+        pick = max(urgent or feasible, key=rank)
         b = target[pick]
         used_b = st[b]["used_tib"]
         basis = transient_basis(f, state, pick, b)

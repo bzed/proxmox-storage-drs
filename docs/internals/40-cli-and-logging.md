@@ -271,10 +271,10 @@ is set, and reserve override, drift and imbalance are all unset. Such a group
 gets a second line (`_capacity_gate_hint()`). The line names
 `objective.beta_move_count`, `objective.gamma_move_bytes_per_tib` and
 `objective.delta_capacity_spread` with their values. It also prints the
-break-even disk size `X* = beta / (2 delta - gamma)` TiB. In such a group, the
+break-even disk size `X*` from `heuristic.break_even_disk_tib()`. In such a group, the
 I/O is usually balanced already. The data-spread term, priced per TiB, is then
 the only term that can pay for a move. Only a disk above `X*` can pay for
-itself (about 270 GiB at the defaults). At `2 delta <= gamma`, the line says
+itself (about 54 GiB at the defaults). At `2 delta <= gamma`, the line says
 instead that no disk of any size can. The weights reach the renderer as an
 optional `objective` argument. `_render_plan_human()`/`_render_apply_human()`
 pass it through from the resolved config.

@@ -486,6 +486,7 @@ class ObjectiveConfig:
       weight of the spread term.
     - ``beta_move_count`` (``objective.beta_move_count``, number at least 0, default
       0.25): cost per disk moved, for disks at or above ``migration.tiny_disk_bytes``.
+      Charged in full from 512 GiB, in proportion to size below, and at least a fifth.
     - ``gamma_move_bytes_per_tib`` (``objective.gamma_move_bytes_per_tib``, number at
       least 0, default 0.05): cost per TiB of disk moved, for disks at or above
       ``migration.tiny_disk_bytes``.

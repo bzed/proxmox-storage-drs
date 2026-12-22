@@ -239,8 +239,8 @@ def test_beta_050_reproduces_the_two_move_solution(backend: str) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_tiny_disk_bytes_lets_a_tiny_disk_reunite_with_its_vm_for_free(backend: str) -> None:
-    """Section 5.4's D^big: at beta_move_count=1.0, moving `201:efidisk0`
-    (1 MiB) to rejoin `201:scsi0` costs a full migration (1.0) against a
+    """Section 5.4's D^big: at beta_move_count=5.0, moving `201:efidisk0`
+    (1 MiB) to rejoin `201:scsi0` costs the minimum charge (5.0/5) against a
     fragmentation benefit of only kappa*w=0.5*1=0.5 -- not worth it, so
     with tiny_disk_bytes=0 (no exemption) the solver leaves it split. Above
     the 1 MiB disk's own size, the same move costs zero beta/gamma, so the
@@ -253,13 +253,13 @@ def test_tiny_disk_bytes_lets_a_tiny_disk_reunite_with_its_vm_for_free(backend: 
     )
     group = Group(name="g", storages=(make_storage("san-a"), make_storage("san-b")), disks=disks)
     loads = {"201:scsi0": 3.0, "201:efidisk0": 0.0, "202:scsi0": 3.0}
-    objective = dataclasses.replace(DEFAULT_OBJECTIVE, beta_move_count=1.0)
+    objective = dataclasses.replace(DEFAULT_OBJECTIVE, beta_move_count=5.0)
 
     without_exemption = solve(
         group, loads, objective, backend, time_limit_seconds=10.0, mip_gap=0.0
     )
     assert without_exemption is not None
-    assert without_exemption.assignment["201:efidisk0"] == "san-b"  # not worth a full migration
+    assert without_exemption.assignment["201:efidisk0"] == "san-b"  # not worth the charge
 
     with_exemption = solve(
         group,

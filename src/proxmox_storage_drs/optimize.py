@@ -117,6 +117,7 @@ from proxmox_storage_drs.heuristic import (
     evaluate_assignment,
     group_average_fill,
     group_average_utilization,
+    move_charge_fraction,
     seed_assignment,
 )
 from proxmox_storage_drs.topology import (
@@ -623,7 +624,7 @@ def _cbc_objective_terms(
             continue
         moved = 1 - x[d.key, d.current_storage]
         if objective.beta_move_count:
-            terms.append(objective.beta_move_count * moved)
+            terms.append(objective.beta_move_count * move_charge_fraction(d.size_bytes) * moved)
         if objective.gamma_move_bytes_per_tib:
             terms.append(
                 objective.gamma_move_bytes_per_tib * (d.size_bytes / _BYTES_PER_TIB) * moved

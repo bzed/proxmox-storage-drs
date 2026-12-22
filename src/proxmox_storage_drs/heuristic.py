@@ -101,7 +101,40 @@ from proxmox_storage_drs.topology import (
 # unit the config and the worked example already use.
 _BYTES_PER_TIB = 1 << 40
 
+# Section 5.4's phi(z): the share of `objective.beta_move_count` that a move of a disk
+# of z bytes pays. The full charge from 512 GiB on, less in proportion below that, and
+# never less than a fifth: a small disk is quick and low-risk to move, but every move
+# still costs a VM lock and a source clean-up, so it is never nearly free.
+_FULL_MOVE_CHARGE_BYTES = 512 << 30
+_MIN_MOVE_CHARGE_FRACTION = 0.2
+
 Assignment = dict[str, str]  # topology.Disk.key -> storage id
+
+
+def move_charge_fraction(size_bytes: int) -> float:
+    """The share (0.2 to 1.0) of ``objective.beta_move_count`` that moving a disk of
+    ``size_bytes`` costs. The one implementation both solvers use. Does not handle
+    ``migration.tiny_disk_bytes``: the caller charges a disk below it nothing.
+    See IMPLEMENTATION_PLAN.md section 5.4."""
+    return min(1.0, max(_MIN_MOVE_CHARGE_FRACTION, size_bytes / _FULL_MOVE_CHARGE_BYTES))
+
+
+def break_even_disk_tib(objective: ObjectiveConfig) -> float | None:
+    """``X*`` in TiB: the smallest disk whose move the data-spread term alone can pay
+    for, or ``None`` when no size can (``2 delta <= gamma``).
+
+    Gain and cost are ``2 delta X`` and ``beta phi(X) + gamma X``. On the minimum charge
+    the break-even is ``0.2 beta / (2 delta - gamma)``. If that lies above the size where
+    the minimum ends, the charge grows at least as fast as the gain until it is full, and
+    the break-even is the full-charge one. See IMPLEMENTATION_PLAN.md section 5.4."""
+    gain_per_tib = 2 * objective.delta_capacity_spread - objective.gamma_move_bytes_per_tib
+    if gain_per_tib <= 0:
+        return None
+    full_tib = _FULL_MOVE_CHARGE_BYTES / _BYTES_PER_TIB
+    on_minimum = _MIN_MOVE_CHARGE_FRACTION * objective.beta_move_count / gain_per_tib
+    if on_minimum <= _MIN_MOVE_CHARGE_FRACTION * full_tib:
+        return on_minimum
+    return objective.beta_move_count / gain_per_tib
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +147,8 @@ class ObjectiveBreakdown:
     example need each term individually."""
 
     imbalance_term: float  # alpha * (sum(e_s) [l1] or max(u_s) [minmax] -- objective.spread_metric)
-    # beta * number of disks that moved AT OR ABOVE migration.tiny_disk_bytes (D^big, section 5.4)
+    # beta * sum(move_charge_fraction) over the disks that moved AT OR ABOVE
+    # migration.tiny_disk_bytes (D^big, section 5.4)
     move_count_term: float
     bytes_moved_term: float  # gamma * TiB moved, D^big only (section 5.4)
     fragmentation_term: float  # kappa * affinity_debt -- affinity_debt = sum(w_v * extra storages)
@@ -407,7 +441,7 @@ def evaluate_assignment(
     # reported move count elsewhere) still includes a tiny disk, since it is
     # a real scheduled move, just a free one for these two terms.
     big_moved_disks = [d for d in group.disks if d.key in moved and d.size_bytes >= tiny_disk_bytes]
-    moved_big = frozenset(d.key for d in big_moved_disks)
+    move_charges = sum(move_charge_fraction(d.size_bytes) for d in big_moved_disks)
     bytes_moved_tib = sum(d.size_bytes for d in big_moved_disks) / _BYTES_PER_TIB
     reserve_shortfall_tib = (
         sum(s.shortfall_bytes for s in reserve_statuses.values()) / _BYTES_PER_TIB
@@ -440,7 +474,7 @@ def evaluate_assignment(
 
     return ObjectiveBreakdown(
         imbalance_term=objective.alpha_spread * spread,
-        move_count_term=objective.beta_move_count * len(moved_big),
+        move_count_term=objective.beta_move_count * move_charges,
         bytes_moved_term=objective.gamma_move_bytes_per_tib * bytes_moved_tib,
         fragmentation_term=objective.kappa_vm_affinity * affinity_debt,
         capacity_spread_term=objective.delta_capacity_spread * capacity_spread,

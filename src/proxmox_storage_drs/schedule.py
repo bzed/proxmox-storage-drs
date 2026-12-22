@@ -10,10 +10,11 @@ migration, not just the before/after endpoints, since the mirror target
 holds a full copy of the volume before the source is released.
 
 ``order_moves()`` implements section 8.2's scheduling loop: repeatedly
-pick the pending move with the best imbalance-reduction-per-byte-moved
-that is transient-feasible right now, applying moves that repair a
-currently-violating storage first regardless of that ratio (section 13:
-safety is not subject to hysteresis, here too). A move whose source or
+pick a pending move that is transient-feasible right now. Moves that
+repair a currently-violating storage come first (section 13: safety is
+not subject to hysteresis, here too), then moves that free space on a
+storage another pending move is blocked on, each ranked by objective
+reduction per byte. Every other move runs smallest disk first. A move whose source or
 target the invariant rejects stays pending; if *no* pending move is
 feasible, scheduling stops and reports the deadlock rather than forcing
 an infeasible one (section 8.3's option 3 -- see the module docstring's
@@ -34,13 +35,10 @@ forgotten -- see ``docs/internals/95-schedule.md``):
   changing this module's shape (section 8.1: "implement this as the
   single feasibility predicate and call it with M = {m} for the
   sequential case"), which is exactly what this module does.
-- **Ordering priority 2** ("moves that free space a later move needs")
-  and **staging** (section 8.3 option 1). Both are optimizations over a
-  plan that is already feasible without them (front-loading value, or
-  resolving an otherwise-genuine deadlock by temporarily parking a disk);
-  omitting them can only make this module report a deadlock where a more
-  sophisticated scheduler would have found a way through, never produce
-  an unsafe order.
+- **Staging** (section 8.3 option 1): resolving an otherwise-genuine
+  deadlock by temporarily parking a disk. Omitting it can only make this
+  module report a deadlock where a more sophisticated scheduler would
+  have found a way through, never produce an unsafe order.
 - **Cooldowns and concurrency limits.** ``state.json`` (section 11.2, not
   yet written) is what a real cooldown or an accurate in-flight-move count
   needs; every move here is scheduled as if no cooldown applies and no
@@ -68,6 +66,9 @@ from proxmox_storage_drs.reserve import (
     vm_footprints_bytes,
 )
 from proxmox_storage_drs.topology import Disk, Group, Storage, disk_size_on, target_format
+
+# Below this, an objective reduction is floating-point noise, not an improvement.
+_REDUCTION_EPSILON = 1e-9
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,8 +224,9 @@ def order_moves(
     free-space requirement needs no parameter here either, for the same
     reason: it is resolved onto each ``group.storages[]`` entry already.
     ``tiny_disk_bytes`` is ``config.migration.tiny_disk_bytes`` (section
-    5.4's ``D^big``) -- used below to rank a tiny disk's move first,
-    regardless of its own reduction, since it costs nothing to schedule.
+    5.4's ``D^big``) -- used below to rank a tiny disk's move first within
+    its tier, regardless of its own reduction, since it costs nothing to
+    schedule.
     """
     storages_by_id = {s.id: s for s in group.storages}
     state: Assignment = {d.key: d.current_storage for d in group.disks}
@@ -267,10 +269,14 @@ def order_moves(
         priority = [
             key for key in feasible if _resolves_reserve_violation(group, state, pending[key])
         ]
-        candidates = priority or feasible
+        # Priority 2: a feasible move off a storage that a blocked move is waiting to enter.
+        blocked_targets = {target_assignment[key] for key in pending if key not in feasible}
+        makes_room = [key for key in feasible if state[key] in blocked_targets]
+        urgent = priority or makes_room
+        candidates = urgent or feasible
 
         best_key = None
-        best_ratio = float("-inf")
+        best_rank: tuple[float, float, float] | None = None
         best_reduction = 0.0
         for key in candidates:
             disk = pending[key]
@@ -293,21 +299,24 @@ def order_moves(
             )
             reduction = current_imbalance - trial_breakdown.imbalance_term
             persistent_reduction = current_persistent - trial_persistent
-            # Section 8.2: "cost_m = 0 (a tiny disk, section 7.1) ranks
-            # first: free value, delivered before anything pays" -- a tiny
-            # disk's move is scheduled ahead of any nonzero-cost candidate
-            # regardless of its own persistent_reduction, not merely
-            # ranked by persistent_reduction alone (which would not
-            # dominate a competing large candidate's higher ratio).
-            # Always +inf at zero cost, regardless of persistent_reduction's own
-            # sign -- "free value, delivered before anything pays" presumes the
-            # value is positive. Unreachable today: the solver only proposes
-            # tiny moves that reduce kappa, so a negative persistent_reduction
-            # here would contradict the solver's own optimum (REVIEW.md AB-07).
+            # An urgent move ranks by value per byte. A tiny disk costs nothing (section 7.1)
+            # and so ranks first in its tier, whatever its own persistent_reduction: section
+            # 8.2's "free value, delivered before anything pays". That presumes the value is
+            # positive. The solver only proposes tiny moves that reduce kappa, so a negative
+            # one would contradict its own optimum (REVIEW.md AB-07).
             cost = 0.0 if disk.size_bytes < tiny_disk_bytes else float(disk.size_bytes)
-            ratio = float("inf") if cost == 0.0 else persistent_reduction / cost
-            if ratio > best_ratio:
-                best_ratio = ratio
+            rank: tuple[float, float, float]
+            if urgent:
+                ratio = float("inf") if cost == 0.0 else persistent_reduction / cost
+                rank = (ratio, 0.0, 0.0)
+            else:
+                # Smallest disk first: if a lock or a time window ends the run, more moves
+                # are complete and less copy time is lost. A move that makes the placement
+                # worse on its own (one half of a swap) waits for those that improve it.
+                improves = cost == 0.0 or persistent_reduction > _REDUCTION_EPSILON
+                rank = (float(improves), -float(disk.size_bytes), persistent_reduction)
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
                 best_key = key
                 best_reduction = reduction
 

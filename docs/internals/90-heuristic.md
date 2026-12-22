@@ -34,7 +34,7 @@ makes this literal instead of merely well weighted. `_repair()` runs *before*
 the worst violation, one iteration at a time, whatever the objective weights say.
 No value of `beta`/`gamma` is large enough to switch this off. `beta` and `gamma`
 are the weights of the objective per move: `objective.beta_move_count` for the
-number of disks moved, and `objective.gamma_move_bytes_per_tib` for the number of
+number of disks moved (scaled by size, see `move_charge_fraction()` below), and `objective.gamma_move_bytes_per_tib` for the number of
 bytes moved. They are the two terms that a migration itself costs. For `alpha`,
 the imbalance weight, see `objective.spread_metric` below. For `kappa`, the
 VM-affinity weight, see "`w_v`: `kappa` weighted..." further down.
@@ -227,9 +227,25 @@ The earlier form divided by `b̄`. The gain per TiB moved was then `2δ/B̄` for
 that averages `B̄` TiB per storage. The fixed costs per move (`beta`, and `gamma` per
 TiB) therefore outgrew the gain as the group grew. Above `B̄ = 2δ/γ` (20 TiB at the
 defaults), no move could ever pay. In TiB, the gain is `2δ` per TiB moved at any
-size, and the break-even disk is `X* = β/(2δ − γ)`.
+size.
 
-The same expression appears in the CBC model (`_cbc_capacity_spread_term()` of
+## `move_charge_fraction()`: a small disk pays less of `beta`
+
+A moved disk pays `beta · φ(z)`, with `φ(z) = min(1, max(0.2, z / 512 GiB))`. A
+disk of 512 GiB or more pays all of `beta`. A disk of about 102 GiB or less pays a
+fifth. A small copy is short, so it is cheap to make. The minimum stays, because
+each move costs a VM lock and a source clean-up. Without it, the solver plans many
+moves that gain almost nothing. `optimize.py` calls the same function for its CBC
+coefficients. `φ(z)` is data and not a variable, so the model stays linear.
+
+`break_even_disk_tib()` gives `X*`, the smallest disk that data spread alone can
+move. It is `0.2β/(2δ − γ)` TiB if that is at most 0.1 TiB. Otherwise it is
+`β/(2δ − γ)`. Between these two, the charge grows at least as fast as the gain, so no
+size in that range is a break-even. At the defaults `X*` is about 54 GiB.
+
+## The same data-spread expression elsewhere
+
+The data-spread expression appears in the CBC model (`_cbc_capacity_spread_term()` of
 `optimize.py`, with sizes in MiB and `delta` as `delta/2²⁰` per MiB). It also appears
 in the oracle `tests/fixtures/generate_expected.py` (`F_of()`). The payback rule and
 the move ordering read `raw_capacity_spread()`, the same sum without the weight, so

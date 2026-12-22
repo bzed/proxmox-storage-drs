@@ -66,6 +66,12 @@ that halves the remaining imbalance, which is not what is wanted. `β` sets the 
 plan over a three-move plan on the same input (shown there at `δ = 0`; at the default `δ` the
 capacity term reaches the same two-move plan for its own reason).
 
+Fewest moves and smallest disks pull in opposite directions: the fewest moves that shift a given
+amount of data are always the largest disks. The balance is in two places. A small disk pays only
+part of `β`, but never less than a fifth (`φ` in §5.4), so it is worth moving without the plan
+filling up with moves that change nothing. And among the moves of a plan, the small ones run first
+(§8.2), because a short copy is the least exposed to a lock, an abort or a closing window.
+
 ### Requirement interpretation: "spread data evenly"
 
 Even spread of **data** across a group's storages is a risk-reduction requirement — the failure of
@@ -1218,8 +1224,9 @@ divisions: if a group's total for a term is 0 that term contributes 0 for every 
 producing NaN, and if `T_g = 0` the entire group is idle — skip it, there is nothing to balance.
 
 The objective weights of §5.4 are therefore calibrated in units of in-flight I/O per storage, which
-is what makes `α = 1.0` against `β = 0.25` a meaningful default pair: a migration must buy at least a
-0.25-request reduction in summed deviation to be worth making.
+is what makes `α = 1.0` against `β = 0.25` a meaningful default pair: migrating a disk of 512 GiB or
+more must buy at least a 0.25-request reduction in summed deviation to be worth making, and a small
+one at least 0.05 (§5.4).
 
 Why I/O time is the right default. `rate(rd_total_time_ns + wr_total_time_ns) / 1e9` is, by Little's
 law, the **average number of I/O requests in flight** for that disk. It is dimensionless, it is
@@ -1688,7 +1695,7 @@ group's size and its *slope* dependent on it, and the slope is what decides whet
 made. Moving `X` TiB from a storage above its target to one below it, with neither crossing its
 target, lowers `Σ_s d_s` by exactly `2X`, and the objective by `2δ·X`. Under the relative form
 it lowered the objective by `2δ·X / B̄` on storages of equal size, where `B̄` is the average number
-of TiB per storage. A move costs `β + γ·X` (§5.4), so
+of TiB per storage. A move cost `β + γ·X` at the time (§5.4 has since scaled `β` by size), so
 under the relative form a move paid for itself only for disks larger than `β / (2δ/B̄ − γ)`. That
 threshold grows with the amount of data in the group, and once `B̄ ≥ 2δ/γ` (20 TiB per storage at
 the defaults) no capacity-only move of any size could pay. Disk sizes do not grow with a
@@ -1962,8 +1969,8 @@ the *strong* preference §1 asks for rather than one `κ` can veto:
    operator has said it should not be together, and its I/O must not veto that policy. `κ` still
    counts its extra storages at weight 1 — that is the tie-break above.
 2. **Break-even, at the defaults.** Moving disk `d` of a large VM off its peak storage lowers `o_v` by
-   up to `z_d`, and costs `β + γ·z_d`, plus `κ` if it opens a storage the VM did not use yet. So the
-   move pays on the objective when `μ·z_d > 0.25 + 0.05·z_d` — any disk above about 0.26 TiB — onto a
+   up to `z_d`, and costs `β·φ(z_d) + γ·z_d`, plus `κ` if it opens a storage the VM did not use yet. So the
+   move pays on the objective when `μ·z_d > 0.25·φ(z_d) + 0.05·z_d` — any disk above about 54 GiB — onto a
    storage the VM already uses, and when `μ·z_d > 0.75 + 0.05·z_d` — above about 0.79 TiB — onto a new
    one (`α`/`δ` effects aside: a split that wrecks I/O balance still has to pay for that). A VM made of
    many small disks therefore splits more reluctantly than one made of a few large ones; raising `μ`
@@ -2002,7 +2009,7 @@ need saying: the repair step's "most reduces the violation per byte moved" now c
 
 ```
 min   α · Σ_{s∈S} e_s                            (imbalance)
-    + β · Σ_{d∈D^big} (1 − x_{d,σ₀(d)})          (number of migrations)
+    + β · Σ_{d∈D^big} φ(z_d) · (1 − x_{d,σ₀(d)}) (number of migrations, by size)
     + γ · Σ_{d∈D^big} z_d · (1 − x_{d,σ₀(d)})    (bytes migrated)
     + κ · Σ_{v∈V} w_v · ( Σ_{s∈S} y_{v,s} − 1 )  (VM disk fragmentation)
     + δ · Σ_{s∈S} d_s                            (data spread / failure risk)
@@ -2011,8 +2018,19 @@ min   α · Σ_{s∈S} e_s                            (imbalance)
 ```
 
 with `D^big = { d ∈ D : z_d ≥ migration.tiny_disk_bytes }` (default 64 MiB),
+`φ(z) = min(1, max(0.2, z / 512 GiB))`,
 `w_v = max(1, ℓ_v / ℓ̄)` defined below — except `w_v = 1` for `v ∈ V^split` (§5.3.3) — and `μ`,
 `V^split`, `o_v` from §5.3.3.
+
+**The move charge scales with the disk.** `φ` is 1 from 512 GiB on, falls in proportion to the size
+below that, and stops at 0.2 (from about 102 GiB down). A flat `β` priced a 30 GiB move like a 2 TiB
+one, although the small copy is short and unlikely to be hit by a lock or an abort. On a replayed
+production bundle whose large disks sat on snapshotted VMs, a flat `β` left a storage at 10.48 TiB
+in a group averaging 6.5, because everything still movable on it was too small to pay. The floor
+stays because each move costs a VM lock and a source clean-up whatever its size. Replays compared
+floors: 0.1 planned a third more moves for about the same relief, 0.4 gave clearly less relief.
+Both numbers are constants, not knobs: `β` already scales the whole charge. They come from two bundles
+that are not committed, so they are a calibrated choice and not a derived optimum.
 
 `(1 − x_{d,σ₀(d)})` is exactly 1 when disk `d` moves and 0 when it stays, so `β` directly implements
 "minimize the number of migrations" and `γ` biases against moving *large* disks specifically. Both
@@ -2064,21 +2082,28 @@ peak fill — hence reserve headroom — uniform across the group. `Σ_s d_s` is
 so `δ` is a price per TiB of misplaced data, in the same unit as `γ`'s price per TiB copied.
 
 **Which disks the term moves on its own.** Moving a disk of `X` TiB from a storage above its fill
-target to one below it, without either crossing its target, earns `2δ·X` and costs `β + γ·X`, so
+target to one below it, without either crossing its target, earns `2δ·X` and costs
+`β·φ(X) + γ·X`, so
 a capacity-only move pays when
 
 ```
-X  >  X*  =  β / (2δ − γ)                (no move ever pays when 2δ ≤ γ)
+X  >  X*  =  0.2·β / (2δ − γ)      if that is at most 0.1 TiB (the floor of φ)
+             β / (2δ − γ)          otherwise
+                                   (no move ever pays when 2δ ≤ γ)
 ```
 
-At the defaults (`β = 0.25`, `γ = 0.05`, `δ = 0.5`), `X* = 0.25 / 0.95 ≈ 0.26 TiB ≈ 270 GiB`. Disks
+There is nothing in between: where the floor does not pay by 0.1 TiB, the proportional part of the
+charge grows at least as fast as the gain, until the charge is full.
+
+At the defaults (`β = 0.25`, `γ = 0.05`, `δ = 0.5`), `X* = 0.05 / 0.95 ≈ 0.053 TiB ≈ 54 GiB`. Disks
 smaller than that do not move for data spread alone. They still move when a larger disk of the
 same VM moves and `κ` makes following it cheaper than splitting the VM, and they still move for
 I/O balance. `X*` does not
 depend on how much data the group holds, so the same weights mean the same thing on a 5 TiB group
 and on a 500 TiB one. A move that overshoots, leaving the source below its target or the target
 above it, earns less, and the solver accounts for that exactly. A move that splits a VM also pays
-`κ·w_v`. On the `cluster-6` bundle that motivated this form (§5.3 (C7)), whose storages are all the
+`κ·w_v`. (The replay in the rest of this paragraph predates `φ` and used the flat `β`.) On the
+`cluster-6` bundle that motivated this form (§5.3 (C7)), whose storages are all the
 same size, so the new term equals the old relative one at `δ_rel = δ·B̄ ≈ 3.2`, a replay at that
 weight plans seventeen data disks in the five-storage group (thirteen between 290 GiB and
 1.95 TiB, and four of 100–200 GiB that follow a larger disk of their VM) and three in the
@@ -2086,9 +2111,9 @@ three-storage one (0.7–1.95 TiB). Both plans clear payback by a ratio of sever
 old default the same bundle planned nothing on either group. This is live-verified on the operator's
 cluster and **not replayable from the repository**: the `cluster-6` bundle is not committed. The
 committed corpus sweeps only `beta_move_count: 0.0` (where `X* = 0`), and at the default β its
-24h bundle correctly plans no capacity move (its total fill deviation is 2.28 TiB, so `δ·ΔF` tops
-out at 1.14 against a cheapest plan costing about 1.56), so it demonstrates the mechanism and not
-this criterion.
+24h bundle planned no capacity move under the flat `β` (its total fill deviation is 2.28 TiB, so
+`δ·ΔF` tops out at 1.14 against a cheapest plan that then cost about 1.56), so it demonstrates the
+mechanism and not this criterion.
 
 **I/O balance stays the first priority, as an exchange rate.** At `δ = 0.5`, one TiB of data moved
 from above its target to below it is worth one in-flight request of summed load deviation
@@ -2778,22 +2803,38 @@ while pending:
         if a staging move exists:  order.append(staging_move); continue
         else: report deadlock with the blocking storages; break
 
-    m ← argmax over feasible of  (persistent-objective reduction) / cost_m
+    urgent ← { m ∈ feasible : its source currently violates (C5) }
+             or, if there are none, { m ∈ feasible : a blocked pending move targets its source }
+
+    if urgent is not empty:
+        m ← argmax over urgent of  (persistent-objective reduction) / cost_m
                                  # the α, δ, κ·w and μ terms of §5.4 — the parts whose
                                  # improvement persists; β/γ are one-time costs.
                                  # cost_m = 0 (a tiny disk, §7.1) ranks first:
                                  # free value, delivered before anything pays
+    else:
+        m ← the smallest disk among the feasible moves with a persistent-objective
+            reduction above 0 (or cost_m = 0); if there are none, the smallest feasible one
     order.append(m)
     state ← apply(state, m)          # target charged immediately; the source is charged
                                      # until its volume is observed gone (see below)
 ```
 
-Ordering by **objective reduction per unit cost** means the plan front-loads its value: if the
-operator aborts halfway, or a maintenance window closes, the moves that mattered most have already
-run. Two exceptions take priority and are scheduled first regardless of ratio:
+**Urgent moves first, then the smallest disk.** Two kinds of move are urgent. The first kind goes
+before the second, and within a kind the order is objective reduction per unit cost:
 
 1. moves that resolve a storage currently violating (C5);
-2. moves that *free* space on a storage which some later move needs.
+2. moves that *free* space on a storage which some later move needs: a pending move is blocked on
+   entering it right now.
+
+Every other move runs **smallest disk first**. A short copy is the least exposed to a lock, an abort
+or a closing maintenance window, so an interrupted run has completed more of its moves and lost less
+copy time. An earlier revision ordered all moves by reduction per unit cost, which front-loads the
+value instead; that is the price paid here: the large relief of a large disk arrives late in the run,
+and with `execution.max_migrations_per_run` (§9.1) an `auto` run may spend its whole budget on small
+disks and leave the large ones to later runs. A move that makes the objective worse on its own — one
+half of a swap — waits for the moves that improve it, so that a run that stops early does not leave
+the group worse than it found it.
 
 **Small disks go first, ahead of the larger disks of their own VM, on purpose.** A disk below
 `tiny_disk_bytes` is mirrored and — with `saferemove` — wiped in seconds, so scheduling it first
@@ -3183,7 +3224,7 @@ the current placement (proven only for CBC `optimal`; the heuristic's line says 
 `explain` shows the closest rejected move. When the capacity gate alone opened the group, a second
 line names `objective.delta_capacity_spread`, `objective.beta_move_count` and
 `objective.gamma_move_bytes_per_tib` with their values, and the break-even disk size they imply,
-`X* = β / (2δ − γ)` (§5.4): "only disks larger than X* move for data spread alone". When
+`X*` (§5.4): "only disks larger than X* move for data spread alone". When
 `2δ ≤ γ` it says instead that no disk of any size can. It then gives the two ways out: raise `δ`
 (or lower `β`) to bring `X*` down, or raise or disable `gates.capacity_spread_threshold`. `plan` and `apply` print it; `explain` prints its own fuller version instead. The
 other common cause after an imbalance gate is a hotspot no placement relieves — one disk carrying
