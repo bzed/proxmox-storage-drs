@@ -47,7 +47,7 @@ Group fc-tier1 → ACT: imbalance 255% exceeds gates.imbalance_threshold (20%)
   san-c  provisioned 512.00 GiB/8.00 TiB  L=0.20 u=0.20  reserve OK  (largest VM footprint 512.00 GiB = cache01(105), requires 1.00 TiB free)
     cache01(105):scsi0         512.00 GiB  raw     ℓ 0.20
   pinned (not movable this run):
-    archive01(106):scsi0         1.00 TiB  on san-a  ℓ 0.90  ℓ/z 0.90  -- snapshots present (2)  → clear snapshots to unblock
+    archive01(106):scsi0         1.00 TiB  on san-a  ℓ 0.90  ℓ/z 0.90  -- snapshots present (2)  → planned around; clear snapshots to make this VM movable
   cannot fully consolidate:
     106 (archive01)  scsi0: snapshots present (2)
   pinned load 0.90 of 8.40 (10.7%, warn at 25%);  best achievable spread given pins: 17.9%
@@ -192,12 +192,16 @@ The text is identical to the `[pinned: ...]` text that `show-load` prints per di
 `explain` collects it into one block instead of mixing it with movable disks,
 because pins are the subject of `explain`, not a side note.
 
+A pinned disk does not block the balancing of the other disks. The tool counts its
+size and load where the disk is, and it moves other VMs instead. Clear a pin only if
+that VM itself must move.
+
 A pin with something that you can act on, or wait for, gets a trailing `→ <hint>`:
 
 | Reason | Hint |
 |---|---|
-| real snapshot | "clear snapshots to unblock" |
-| unreferenced volume (the reason names it as `storage:volume`) | "check that volume and, if it is a leftover copy, delete it by hand to unblock" |
+| real snapshot | "planned around; clear snapshots to make this VM movable" |
+| unreferenced volume (the reason names it as `storage:volume`) | "planned around; check that volume and, if it is a leftover copy, delete it by hand to make this VM movable" |
 | pending config change | "apply the pending change (reboot the VM) or revert it, then re-check" |
 | cooldown | "re-check next run" |
 | VM lock | "re-check next run once the lock releases" |
