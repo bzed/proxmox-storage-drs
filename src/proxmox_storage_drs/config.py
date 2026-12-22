@@ -558,9 +558,9 @@ class LocksConfig:
     - ``poll_interval_seconds`` (``execution.locks.poll_interval``, duration,
       default ``"30s"``): interval between lock checks.
     - ``on_timeout`` (``execution.locks.on_timeout``, ``"skip"`` or ``"abort"``,
-      default ``"skip"``): action when the wait ends. ``skip`` records the move as
-      skipped and the run continues. ``abort`` records the move as failed and stops
-      the whole run.
+      default ``"skip"``): action when the wait ends. Both end the group's
+      plan, because its later moves assume this one. ``skip`` records the move as
+      skipped, and the next run plans again. ``abort`` records it as failed.
     - ``task_retry_limit`` (``execution.locks.task_retry_limit``, integer at least 0,
       default 2): number of retries when a move task fails at once on a lock held
       by a cleanup task.

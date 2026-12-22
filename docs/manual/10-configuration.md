@@ -1418,9 +1418,17 @@ How often the lock is re-checked while waiting.
 
 One of `skip`, `abort`; default `skip`.
 
-What happens when `execution.locks.wait_timeout` elapses: skip this move and
-continue with the rest of the plan, or abort the run. Never "force" — that
-option does not exist, deliberately.
+What happens when `execution.locks.wait_timeout` ends and the VM is still
+locked. Both values stop the plan of this storage group. The later moves of the
+plan depend on the move that did not run. Without it, they could fill the storage
+that the disk had to leave. The next run plans again from the current state. If
+the VM is still locked then, the tool pins its disks and plans around them.
+
+- `skip`: the tool reports the move as `skipped`. The run is not a failure.
+- `abort`: the tool reports the move as `failed`. The exit code is `1`.
+
+Other storage groups are independent, so the run continues with them. There is
+no "force" value, deliberately.
 
 ### `execution.locks.task_retry_limit`
 
