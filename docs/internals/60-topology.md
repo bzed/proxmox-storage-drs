@@ -161,6 +161,12 @@ heuristic calls the two placement functions. The CBC model writes the same rule 
 linear constraints with `is_small_disk()` and `larger_vm_disks()`
 (`docs/internals/90-heuristic.md`, `91-optimize.md`).
 
+`pin_overlong_disks()` is the last pin. It also runs per group, because it needs
+the source storage of each disk. It pins a disk when its mirror plus its wipe
+take longer than `migration.max_single_move_duration`. The solver must know
+this limit before it plans. `docs/internals/96-payback.md` explains why. The
+time comes from `durations.py`, which `payback.py` also uses.
+
 ## The pending-change pin
 
 A real cluster confirmed this: `GET .../qemu/{vmid}/config`

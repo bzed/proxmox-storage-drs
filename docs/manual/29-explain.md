@@ -184,6 +184,7 @@ available, and the exact reason. The possible reasons are:
 - a config exclusion;
 - a `gates.cooldown_per_disk` that is still running;
 - a VM config lock;
+- a move that takes longer than `migration.max_single_move_duration`;
 - a small disk (below `migration.tiny_disk_bytes`) whose VM has no larger disk in
   this group to move with.
 
@@ -200,6 +201,7 @@ A pin with something that you can act on, or wait for, gets a trailing `→ <hin
 | pending config change | "apply the pending change (reboot the VM) or revert it, then re-check" |
 | cooldown | "re-check next run" |
 | VM lock | "re-check next run once the lock releases" |
+| move too long | "raise migration.max_single_move_duration to allow this move" |
 
 A standing policy exclusion (`exclude.*`, or an `unusedN` disk that the config
 deliberately skips) has no hint. You do not unblock such a pin. It is a choice that

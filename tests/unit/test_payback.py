@@ -16,10 +16,10 @@ import dataclasses
 import pytest
 
 from proxmox_storage_drs.config import MigrationConfig
+from proxmox_storage_drs.durations import compute_wipe_duration_seconds
 from proxmox_storage_drs.payback import (
     compute_benefit_load_seconds,
     compute_move_cost,
-    compute_wipe_duration_seconds,
     evaluate_plan_payback,
     executed_assignment,
     repair_markers,

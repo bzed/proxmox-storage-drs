@@ -107,10 +107,11 @@ be correct. `ℓ/z` is load per TiB. Section 7.3 calls it the "single best
 indicator of a good migration candidate: high I/O concentrated in a small
 disk."
 
-A move whose own duration exceeds `migration.max_single_move_duration`
-carries a `⚠ exceeds migration.max_single_move_duration` suffix. It also
-always fails the plan (see below). This is a hard, per-move rule,
-independent of whether the plan as a whole looks profitable.
+The tool pins a disk whose move would take longer than
+`migration.max_single_move_duration`. A plan does not contain such a move.
+`explain` shows the pin and the predicted time. As a second check, a move
+over the limit would carry the suffix
+`⚠ exceeds migration.max_single_move_duration`, and the plan would fail.
 
 The scheduler orders some moves first *regardless* of their ratio. It does so
 when the storage a move leaves currently breaches its snapshot reserve or its
@@ -283,7 +284,8 @@ lines, because they call for different fixes:
   or accept the plan is not worth running.
 - **Hard-duration failure**: some move's own `duration_mirror +
   duration_wipe` exceeds `migration.max_single_move_duration`, regardless
-  of whether the plan as a whole is profitable. Fix `saferemove`
+  of whether the plan as a whole is profitable. This is a second check. The
+  tool already pins such disks before it plans. Fix `saferemove`
   throughput, `migration.bwlimit_bytes_per_sec`, or the duration limit
   itself.
 

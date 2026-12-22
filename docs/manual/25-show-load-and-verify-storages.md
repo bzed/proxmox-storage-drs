@@ -162,6 +162,9 @@ are:
   in a different group. Such a disk only ever moves with a larger disk of its VM.
 - `cooldown: moved recently, <time> left on gates.cooldown_per_disk`: `state.json`
   records a move of this disk within `gates.cooldown_per_disk`.
+- `move too long: mirror and wipe take <time>, over
+  migration.max_single_move_duration (<limit>)`: the disk is too large to move
+  within the limit. The tool plans the other disks around it.
 
 These reasons match `IMPLEMENTATION_PLAN.md` section 5.3 (C2) exactly. The reason
 answers the question "why won't it move this disk". The two `pending` reasons

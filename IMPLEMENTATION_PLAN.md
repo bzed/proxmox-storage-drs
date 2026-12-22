@@ -1372,6 +1372,13 @@ small:
 - `d` is within its per-disk cooldown — also pin to current;
 - `v(d)` is currently `lock`ed (§9.3) — pin for this run. A lock is transient, so this is a
   *planning-time* pin only and carries no cooldown; the next run re-evaluates it;
+- `duration_d > migration.max_single_move_duration` (§7.1's mirror plus wipe) — also pin.
+  `duration_d` depends on `z_d` and `σ₀(d)` only, never on the destination, so it is known before
+  the solve. The rule has to act here and not on the finished plan: removing one refused move from a
+  plan leaves the moves that were chosen *because* that disk was leaving. Real bundle: a 5.37 TiB
+  disk (6.0 h against a 3 h limit) on a storage 52 % full was planned away, refused at apply, and
+  the storage planned at 5.11 TiB stayed at 10.48 TiB while other disks still moved in. With the
+  pin the solver drains it to 6.55 TiB with moves that can run;
 - `d` is small (`z_d < migration.tiny_disk_bytes`) and `v(d)` has no larger disk in this group — pin,
   reported as "small disk with no larger disk of its VM in this group". (C8) below would hold it in
   place anyway, having nothing to follow; the pin is what makes the reason visible.
@@ -2502,7 +2509,8 @@ verdict, while every hard rule below applies to it exactly as to any other move.
 **hard** rules, applied per move, that reject individual migrations regardless of the aggregate
 test:
 
-- `duration_d > migration.max_single_move_duration` (default 6h) → reject the move;
+- `duration_d > migration.max_single_move_duration` (default 6h) → reject the move. §5.3 (C2)
+  pins such a disk before the solve, so no plan contains the move; the check here is the backstop;
 - the move violates the transient reserve invariant of section 8 → reject.
 
 **A plan that repairs is exempt from the aggregate test.** The trigger is the plan's *outcome*:
