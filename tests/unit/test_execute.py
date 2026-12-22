@@ -480,8 +480,11 @@ def test_vm_lock_timeout_with_on_timeout_skip(caplog: pytest.LogCaptureFixture) 
     assert log_messages(caplog, "vm_locked") == [
         "VM vm101(101) is locked (backup); waiting up to 100.0"
     ]
-    assert result.outcomes[0].always_stop is False
-    assert result.stopped_early is False
+    # Section 9.3: the plan is no longer valid without this move, so the group stops --
+    # cleanly, as "skipped", not as a failure.
+    assert result.stopped_early is True
+    assert result.aborted is False
+    assert "next run plans again" in (result.stop_reason or "")
 
 
 def test_vm_lock_timeout_with_on_timeout_abort_stops_the_run_regardless_of_abort_on_failure() -> (
@@ -1508,11 +1511,10 @@ def test_deadline_recheck_after_a_lock_wait_stops_the_whole_run_not_just_this_mo
     assert not any("102" in c[1] for c in api.calls)
 
 
-def test_lock_timeout_skip_does_not_consume_the_max_migrations_per_run_budget() -> None:
-    """REVIEW.md T-06: a lock-timeout `"skipped"` outcome never issued
-    `move_disk`, so it must not consume a slot of
-    `execution.max_migrations_per_run` -- the second, real move must
-    still be allowed to launch against a budget of `1`."""
+def test_a_lock_timeout_stops_the_moves_planned_after_it() -> None:
+    """Section 9.3: a move that a VM lock prevents ends the group's plan. The later
+    moves were chosen on the assumption that this one runs -- 102 could be headed for
+    space that 101 was meant to free. The next run plans again from what is there."""
     group = Group(
         name="g",
         storages=(make_storage("san-a"), make_storage("san-b")),
@@ -1543,9 +1545,10 @@ def test_lock_timeout_skip_does_not_consume_the_max_migrations_per_run_budget() 
     )
     moves = (make_move(), make_move("102:scsi0", 102, "scsi0"))
     result = run(client, group, moves, execution=execution, max_migrations=1)
-    assert [o.status for o in result.outcomes] == ["skipped", "moved"]
-    assert result.outcomes[0].upid is None
-    assert result.stopped_early is False
+    assert [o.status for o in result.outcomes] == ["skipped"]
+    assert result.outcomes[0].upid is None  # nothing launched, so no budget is used
+    assert result.stopped_early is True
+    assert not any(c[1] == "nodes/pve01/qemu/102/move_disk" for c in api.calls)
 
 
 def test_deadline_with_no_cost_estimate_assumes_zero_duration() -> None:
@@ -2231,12 +2234,12 @@ def test_concurrent_lock_timeout_with_abort_semantics_fails_and_stops() -> None:
     assert not any(c[1] == "nodes/pve01/qemu/202/move_disk" for c in api.calls)
 
 
-def test_concurrent_lock_timeout_with_skip_semantics_continues_to_the_next_move(
+def test_concurrent_lock_timeout_with_skip_semantics_launches_nothing_more(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """`execution.locks.on_timeout: skip` (the default): the locked head
-    times out `"skipped"`, not `"failed"`, and -- unlike the abort case --
-    the queue simply advances to 202, which launches normally."""
+    times out `"skipped"`, not `"failed"`, and 202 is never launched: it was
+    planned on the assumption that 201 leaves (section 9.3)."""
     client, api = concurrent_client_with(
         {
             "nodes/pve01/qemu/201/config": {
@@ -2258,10 +2261,10 @@ def test_concurrent_lock_timeout_with_skip_semantics_continues_to_the_next_move(
     ]
     outcomes_by_key = {o.disk_key: o for o in result.outcomes}
     assert outcomes_by_key["201:scsi0"].status == "skipped"
-    assert outcomes_by_key["201:scsi0"].always_stop is False
-    assert outcomes_by_key["202:scsi0"].status == "moved"
-    assert result.stopped_early is False
-    assert any(c[1] == "nodes/pve01/qemu/202/move_disk" for c in api.calls)
+    assert "202:scsi0" not in outcomes_by_key
+    assert result.stopped_early is True
+    assert result.aborted is False
+    assert not any(c[1] == "nodes/pve01/qemu/202/move_disk" for c in api.calls)
 
 
 def test_concurrent_task_lock_timeout_is_retried_and_succeeds(

@@ -156,12 +156,10 @@ class MoveOutcome:
     refused again), so the whole run ends, every remaining group included,
     and exits non-zero; it is always set together with ``always_stop``.
 
-    ``always_stop`` is set for a lock timeout with
-    ``execution.locks.on_timeout: abort`` -- the manual's own words for that
-    setting are "abort **the run**", a distinct, explicit per-config
-    decision from ``execution.abort_on_failure``'s general "stop after any
-    failed move" policy, which a plain `move_disk` task failure still goes
-    through unmodified -- and for a ``"skipped"`` outcome from the
+    ``always_stop`` is set for every lock timeout (section 9.3,
+    `_lock_timeout_outcome()`): the rest of the plan assumed the move, whatever
+    ``execution.abort_on_failure`` says about a plain `move_disk` task
+    failure. It is also set for a ``"skipped"`` outcome from the
     post-lock-wait deadline re-check: both of `auto` mode's section 9.1
     budgets are `_auto_budget_stop_outcome()`'s own "stop cleanly, never
     skip this one and try a later move" (REVIEW.md T-06), which applies
@@ -977,6 +975,28 @@ def _issue_move_disk_and_wait(
     return upid, status, detail
 
 
+def _lock_timeout_outcome(
+    move: ScheduledMove, disk: Disk, lock: str | None, locks: LocksConfig
+) -> MoveOutcome:
+    """Section 9.3: the outcome of a move whose VM stayed locked for the whole
+    ``execution.locks.wait_timeout``, for both executors.
+
+    It ends the group's plan under either ``on_timeout`` setting. The later moves were
+    chosen on the assumption that this one runs, so carrying on without it can fill the
+    storage this disk was meant to leave. ``skip`` ends it cleanly and the next run
+    plans again, with the disk pinned if its VM is still locked (section 5.3 (C2));
+    ``abort`` also reports a failure."""
+    detail = f"VM {disk.vmid} still locked ({lock}) after {locks.wait_timeout_seconds:.0f}s"
+    if locks.on_timeout == "abort":
+        status = "failed"
+    else:
+        status = "skipped"
+        detail += "; the rest of the plan depends on this move, so the next run plans again"
+    return MoveOutcome(
+        move.disk_key, move.from_storage, move.to_storage, status, detail, always_stop=True
+    )
+
+
 def _execute_one_move(
     client: PveClient,
     disk: Disk,
@@ -1006,7 +1026,8 @@ def _execute_one_move(
         - ``upid``: the PVE task id, when a ``move_disk`` task was issued. Otherwise None.
         - ``orphans``: volumes that the move left behind. They are reported for manual
           cleanup and are never deleted by the tool.
-        - ``always_stop``: True ends the whole run, not only this group.
+        - ``always_stop``: True ends this group's plan, whatever
+          ``execution.abort_on_failure`` says.
         """
         return MoveOutcome(
             move.disk_key,
@@ -1031,13 +1052,7 @@ def _execute_one_move(
             client, preflight.node, disk.vmid, execution.locks, clock, _vm_label(disk)
         )
         if not cleared:
-            detail = (
-                f"VM {disk.vmid} still locked ({last_lock}) after "
-                f"{execution.locks.wait_timeout_seconds:.0f}s"
-            )
-            if execution.locks.on_timeout == "abort":
-                return outcome("failed", detail, always_stop=True)
-            return outcome("skipped", detail)
+            return _lock_timeout_outcome(move, disk, last_lock, execution.locks)
         # The lock wait can itself burn a large, unpredictable share of
         # `deadline`'s remaining budget (up to
         # `execution.locks.wait_timeout_seconds`, hours by default) --
@@ -1263,7 +1278,8 @@ def _post_move_bookkeeping(
     if result.status == "failed" and (result.always_stop or execution.abort_on_failure):
         return f"{disk.display_id} failed: {result.detail}"
     if result.status == "skipped" and result.always_stop:
-        # The post-lock-wait deadline re-check (REVIEW.md T-06) -- the
+        # A lock timeout (section 9.3), or the post-lock-wait deadline
+        # re-check (REVIEW.md T-06) -- the
         # same "stop cleanly" policy `_auto_budget_stop_outcome()` already
         # documents for both of section 9.1's budgets, now honoured here
         # too rather than falling through to the next move in `order`.
@@ -1772,16 +1788,7 @@ def _launch_lock_decision(
     start = lock_wait.start or clock.now()
     elapsed = (clock.now() - start).total_seconds()
     if elapsed > locks.wait_timeout_seconds:
-        detail = f"VM {disk.vmid} still locked ({lock}) after {locks.wait_timeout_seconds:.0f}s"
-        always_stop = locks.on_timeout == "abort"
-        outcome = MoveOutcome(
-            candidate.disk_key,
-            candidate.from_storage,
-            candidate.to_storage,
-            "failed" if always_stop else "skipped",
-            detail,
-            always_stop=always_stop,
-        )
+        outcome = _lock_timeout_outcome(candidate, disk, lock, locks)
         return _LaunchDecision("resolved", outcome=outcome)
     if not lock_wait.warned:
         logger.warning(

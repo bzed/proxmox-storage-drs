@@ -379,7 +379,8 @@ execution:
   locks:
     wait_timeout: 4h          # generous: a backup of a large VM easily runs hours
     poll_interval: 30s
-    on_timeout: skip          # skip | abort. skip drops this move and keeps the plan
+    on_timeout: skip          # skip | abort. Both stop the plan of the group.
+                              # The next run plans again. abort also fails the run.
 
     # A move_disk TASK can fail at once with the PVE error "can't lock file
     # '/var/lock/qemu-server/lock-<vmid>.conf' - got timeout". This is not the lock
