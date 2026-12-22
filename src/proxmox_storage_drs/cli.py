@@ -46,6 +46,7 @@ from proxmox_storage_drs.config import (
     with_rate_window,
 )
 from proxmox_storage_drs.crashrecovery import reconcile_inflight
+from proxmox_storage_drs.durations import compute_wipe_duration_seconds
 from proxmox_storage_drs.exceptions import (
     BundleError,
     ConfigError,
@@ -99,7 +100,6 @@ from proxmox_storage_drs.payback import (
     PaybackResult,
     compute_benefit_load_seconds,
     compute_move_cost,
-    compute_wipe_duration_seconds,
     evaluate_plan_payback,
     executed_assignment,
     repair_markers,
@@ -142,6 +142,7 @@ from proxmox_storage_drs.statusfile import (
 from proxmox_storage_drs.timewindow import current_deadline
 from proxmox_storage_drs.topology import (
     COMPANION_PIN_REASON_PREFIX,
+    OVERLONG_PIN_REASON_PREFIX,
     SNAPSHOT_PIN_REASON_PREFIX,
     Disk,
     Group,
@@ -1933,6 +1934,8 @@ def _pin_action_hint(reason: str | None) -> str | None:
         return "re-check next run"
     if reason.startswith("locked:"):
         return "re-check next run once the lock releases"
+    if reason.startswith(OVERLONG_PIN_REASON_PREFIX):
+        return "raise migration.max_single_move_duration to allow this move"
     if reason.startswith("pending "):
         return "apply the pending change (reboot the VM) or revert it, then re-check"
     return None

@@ -40,10 +40,12 @@ from proxmox_storage_drs.config import (
     Config,
     FreeSpaceValue,
     GroupConfig,
+    MigrationConfig,
     StorageConfig,
     is_storage_pattern,
     storage_pattern_text,
 )
+from proxmox_storage_drs.durations import compute_move_durations_seconds
 from proxmox_storage_drs.exceptions import TopologyError
 from proxmox_storage_drs.pve import PveClient
 from proxmox_storage_drs.state import State, active_disk_cooldowns, empty_state
@@ -628,6 +630,9 @@ LONE_SMALL_DISK_REASON = (
     "small disk with no larger disk of its VM in this group (migration.tiny_disk_bytes)"
 )
 
+#: Prefix of :func:`pin_overlong_disks`'s reason. ``cli.py`` matches it for its action hint.
+OVERLONG_PIN_REASON_PREFIX = "move too long: mirror and wipe take"
+
 #: How many unreferenced volumes a section 3.7 pin reason names before it
 #: says "and N more" -- the reason is repeated on every disk of the VM.
 _UNREFERENCED_VOLUMES_SHOWN = 2
@@ -729,6 +734,41 @@ def pin_lone_small_disks(disks: Iterable[Disk], tiny_disk_bytes: int) -> tuple[D
         )
         for d in disks
     )
+
+
+def pin_overlong_disks(
+    disks: Iterable[Disk], storages: Iterable[Storage], migration: MigrationConfig
+) -> tuple[Disk, ...]:
+    """Pin every otherwise-movable disk whose move (mirror plus wipe, section 7.1)
+    would take longer than ``migration.max_single_move_duration``. Section 5.3 (C2).
+
+    The limit depends on the disk and its current storage only, so it is known
+    before the solve and has to be applied there. Applied afterwards, it removes
+    one move from a finished plan whose other moves were chosen because that disk
+    was leaving: on a real cluster a 5.37 TiB disk was planned off a 52 % full
+    storage and refused, while the disks meant to take its place still moved in.
+    Order is preserved; an existing pin keeps its own reason."""
+    storages_by_id = {s.id: s for s in storages}
+    limit_seconds = migration.max_single_move_duration_seconds
+    pinned: list[Disk] = []
+    for disk in disks:
+        source = storages_by_id[disk.current_storage]
+        move_seconds = sum(
+            compute_move_durations_seconds(
+                disk.size_bytes,
+                source.saferemove,
+                source.saferemove_throughput_bytes_per_sec,
+                migration,
+            )
+        )
+        if disk.pinned_reason is None and move_seconds > limit_seconds:
+            reason = (
+                f"{OVERLONG_PIN_REASON_PREFIX} {format_duration_seconds(move_seconds)}, over "
+                f"migration.max_single_move_duration ({format_duration_seconds(limit_seconds)})"
+            )
+            disk = replace(disk, pinned_reason=reason)
+        pinned.append(disk)
+    return tuple(pinned)
 
 
 def storage_accepts_format(storage: Storage, disk_format: str) -> bool:
@@ -1279,7 +1319,7 @@ def _build_storages(
         # the rate (section 7.1), and `verify-storages --json` reports it
         # verbatim so an operator can match it against their storage.cfg.
         # Every consumer of it goes through
-        # `payback.compute_wipe_duration_seconds()`, which is where the
+        # `durations.compute_wipe_duration_seconds()`, which is where the
         # magnitude is taken -- do not normalize it here.
         throughput = definition.get("saferemove_throughput")
         capacity_bytes = int(status["total"])
@@ -1313,6 +1353,26 @@ def _build_storages(
             )
         )
     return tuple(storages)
+
+
+def _build_group(
+    group_cfg: GroupConfig,
+    config: Config,
+    data: _ClusterData,
+    disks_by_group: Mapping[str, list[Disk]],
+    referenced_volids: dict[str, set[str]],
+    warnings: list[str],
+) -> Group:
+    """One group's storages and disks, with the group-level pins of (C2) applied:
+    these need the group's other disks or its storages, unlike `_pin_reason()`'s."""
+    storages = _build_storages(group_cfg, config, data, referenced_volids, warnings)
+    disks = pin_lone_small_disks(disks_by_group[group_cfg.name], config.migration.tiny_disk_bytes)
+    return Group(
+        name=group_cfg.name,
+        storages=storages,
+        disks=pin_overlong_disks(disks, storages, config.migration),
+        split_vm_footprint_bytes=config.snapshot_reserve.split_vm_footprint_bytes,
+    )
 
 
 def build_topology(
@@ -1409,14 +1469,7 @@ def build_topology(
         )
 
     groups = tuple(
-        Group(
-            name=group_cfg.name,
-            storages=_build_storages(group_cfg, config, data, referenced_volids, warnings),
-            disks=pin_lone_small_disks(
-                disks_by_group[group_cfg.name], config.migration.tiny_disk_bytes
-            ),
-            split_vm_footprint_bytes=config.snapshot_reserve.split_vm_footprint_bytes,
-        )
+        _build_group(group_cfg, config, data, disks_by_group, referenced_volids, warnings)
         for group_cfg in config.groups
     )
     # Section 11.4: the same "ungrouped, not managed" visibility (C2) gives

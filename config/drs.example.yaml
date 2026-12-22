@@ -270,7 +270,7 @@ migration:
   payback_horizon: 365d                # H: an explicit assumption about how long a
                                         # placement lasts, not operator patience (7.2)
   payback_ratio: 10.0                  # lambda; benefit must exceed lambda * cost
-  max_single_move_duration: 6h         # reject any move slower than this (mirror + wipe)
+  max_single_move_duration: 6h         # a disk that needs longer (mirror + wipe) stays put
   # Include the source wipe after a move in duration and cost. The PVE LVM option
   # "saferemove" zeroes the old volume at saferemove_throughput. The DEFAULT is
   # 10 MiB/s. At that rate, a 1.5 TiB disk takes ~44h to clean up, against ~2h to

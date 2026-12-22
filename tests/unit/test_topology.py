@@ -782,7 +782,7 @@ def test_build_topology_keeps_a_negative_saferemove_throughput_verbatim(tmp_path
     """Section 7.1: the value is a `cstream -t` argument whose sign picks
     the throttling mode, not the rate, and it is reported verbatim by
     `verify-storages --json`. Taking the magnitude is
-    `payback.compute_wipe_duration_seconds()`'s job, in one place --
+    `durations.compute_wipe_duration_seconds()`'s job, in one place --
     normalizing it away here would quietly change what the operator is
     shown when they compare it against their own storage.cfg."""
     defs = [
@@ -1439,3 +1439,26 @@ def test_orphan_reason_names_at_most_two_volumes_then_counts_the_rest() -> None:
     )
     content["san-a"] = content["san-a"][:1]
     assert _disk_snapshot_or_orphan_reason(7, specs, [], content) is None
+
+
+def test_build_topology_pins_a_disk_that_cannot_move_within_the_duration_limit(
+    tmp_path: Path,
+) -> None:
+    """san-b wipes at 10 MiB/s: 1 TiB takes over a day against the default 6 h limit.
+    The same disk on san-a, which wipes nothing, stays movable."""
+    config = make_config(tmp_path)
+    client = build_fake_client(
+        vm_resources=[_vm(201, "node1")],
+        vm_configs={201: {"scsi0": "san-b:vm-201-disk-0", "scsi1": "san-a:vm-201-disk-1"}},
+        vm_snapshots={201: []},
+        content_by_storage={
+            "san-a": [_content("san-a", 201, "disk-1", 1 << 40)],
+            "san-b": [_content("san-b", 201, "disk-0", 1 << 40)],
+        },
+    )
+
+    disks = {d.key: d for d in build_topology(client, config).groups[0].disks}
+
+    assert disks["201:scsi1"].pinned_reason is None
+    assert disks["201:scsi0"].pinned_reason is not None
+    assert "migration.max_single_move_duration" in disks["201:scsi0"].pinned_reason

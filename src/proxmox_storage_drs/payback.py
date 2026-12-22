@@ -25,12 +25,12 @@ nothing fetches anything.
   plainly. Automatically re-solving and re-scheduling from here would
   duplicate `cli.py`'s own orchestration of `heuristic.py`/`schedule.py`;
   better done there, later, than half-built in this module now.
-- **Automatically dropping an individually-rejected move** (one whose own
-  `duration_d` exceeds `max_single_move_duration`) and re-solving without
-  it. Reported instead (`MoveCost.exceeds_max_duration`,
-  `PaybackResult.rejected_moves`) -- "report, never force" is this
-  project's consistent answer to a move that cannot proceed as planned
-  (`schedule.py`'s deadlock reporting is the same choice).
+
+The hard per-move ``max_single_move_duration`` rule is enforced *before* the
+solve: ``topology.pin_overlong_disks()`` pins every disk that cannot move
+within it, so no plan depends on a move that will not run. The check here
+(`MoveCost.exceeds_max_duration`, `PaybackResult.rejected_moves`) remains as
+a backstop on the finished plan and does not fire on a plan built that way.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from proxmox_storage_drs.config import MigrationConfig
+from proxmox_storage_drs.durations import compute_move_durations_seconds
 from proxmox_storage_drs.heuristic import Assignment
 from proxmox_storage_drs.reserve import total_shortfall_bytes
 from proxmox_storage_drs.schedule import ScheduledMove
@@ -132,41 +133,6 @@ class PaybackResult:
         return self.aggregate_ok and not self.rejected_moves
 
 
-def compute_wipe_duration_seconds(
-    disk_bytes: int, throughput_bytes_per_sec: float | None
-) -> float | None:
-    """``duration_wipe_d`` (section 7.1) for one disk on one storage, or
-    ``None`` if there is nothing to wipe (no ``saferemove`` throughput
-    known -- either the storage type has no such concept, e.g. Ceph RBD
-    or ZFS, or ``saferemove`` is off there). Shared by
-    ``compute_move_cost()`` below and ``cli.py``'s ``verify-storages``,
-    which needs the identical number for its own, unrelated warning about
-    cooldowns and move-duration limits being shorter than the implied
-    wipe -- one implementation of the formula (AGENTS.md section 5).
-
-    **A negative ``saferemove_throughput`` is normal, and its magnitude
-    is the rate.** PVE passes the configured value straight through to
-    ``cstream -t`` (section 7.1), whose sign selects *how* the limit is
-    enforced, never how fast: a positive number is an average the whole
-    session converges on, so a run may exceed the rate for a while to
-    make good on earlier underutilization; a negative number is a hard
-    ceiling on each individual read/write syscall pair, which is never
-    exceeded. Both describe the same |num| bytes/second, so the duration
-    is ``disk_bytes / abs(throughput)`` in both cases -- and if anything
-    the negative form is the more dependable estimate of the two, since
-    the wipe can never finish ahead of it. Dividing by the signed value
-    instead yields a *negative duration*, which is not merely a cosmetic
-    wrong number: it cancels ``duration_mirror_seconds`` in
-    ``compute_move_cost()`` and silently disables section 7.3's
-    ``max_single_move_duration`` rejection and ``verify-storages``'
-    cooldown warning. Found by replaying a real bundle whose three LVM
-    storages all carry ``saferemove_throughput -1073741824``.
-    """
-    if not throughput_bytes_per_sec:
-        return None
-    return disk_bytes / abs(throughput_bytes_per_sec)
-
-
 def compute_move_cost(move: ScheduledMove, source: Storage, migration: MigrationConfig) -> MoveCost:
     """Section 7.1's cost for one scheduled move.
 
@@ -175,16 +141,9 @@ def compute_move_cost(move: ScheduledMove, source: Storage, migration: Migration
     ``migration.bwlimit_bytes_per_sec`` is the one global mirror-rate
     config value both ends share, so ``duration_mirror_d = z_d / bwlimit``
     (see the module docstring)."""
-    bwlimit = migration.bwlimit_bytes_per_sec
-    duration_mirror = move.size_bytes / bwlimit if bwlimit else 0.0
-
-    duration_wipe = 0.0
-    if migration.account_saferemove_wipe and source.saferemove:
-        wipe = compute_wipe_duration_seconds(
-            move.size_bytes, source.saferemove_throughput_bytes_per_sec
-        )
-        if wipe is not None:
-            duration_wipe = wipe
+    duration_mirror, duration_wipe = compute_move_durations_seconds(
+        move.size_bytes, source.saferemove, source.saferemove_throughput_bytes_per_sec, migration
+    )
 
     # Section 7.1: "a disk below migration.tiny_disk_bytes costs nothing" --
     # cost_load_seconds alone is zeroed, not duration_mirror/duration_wipe:

@@ -207,7 +207,7 @@ conditions: task OK, volume gone, lock clear. The very next `move_disk`
 for the same VM still failed with PVE's own `can't lock file ... - got
 timeout`. PVE's wipe cleanup was still finishing at the OS level after
 those API-visible signals had already cleared. `_poll_move_once()` computes
-the condition as `payback.compute_wipe_duration_seconds(size_bytes,
+the condition as `durations.compute_wipe_duration_seconds(size_bytes,
 source.saferemove_throughput_bytes_per_sec)`. That is the identical
 formula `payback.compute_move_cost()` already uses for the planning-time
 cost estimate (AGENTS.md section 5: one implementation, two callers, and

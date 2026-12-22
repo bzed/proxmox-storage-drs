@@ -837,9 +837,16 @@ traffic than it saves." (`IMPLEMENTATION_PLAN.md` section 7.2.)
 
 Duration, default `6h`.
 
-A hard ceiling per move on `duration_mirror + duration_wipe`. The tool rejects a
-move that it predicts to take longer than this, whatever the aggregate payback
-test says.
+A hard ceiling per move on `duration_mirror + duration_wipe`. The tool pins a
+disk whose move would take longer than this. The disk stays on its storage, and
+the tool plans the other disks around it. `show-load` and `explain` show the pin
+and the predicted time.
+
+The largest disk that can move is `limit / (1 / bwlimit + 1 / wipe rate)`. For
+example, a limit of `3h`, a mirror at 350 MiB/s and a wipe at 1 GiB/s allow about
+2.7 TiB. If the value is too low, large disks never move, and a storage that
+holds them can only drain its smaller disks. If the value is too high, one move
+can load the storages for many hours.
 
 ### `migration.account_saferemove_wipe`
 

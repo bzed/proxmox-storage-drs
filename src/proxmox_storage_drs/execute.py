@@ -70,8 +70,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Sequence
 
 from proxmox_storage_drs.config import ExcludeConfig, ExecutionConfig, LocksConfig, MigrationConfig
+from proxmox_storage_drs.durations import compute_wipe_duration_seconds
 from proxmox_storage_drs.exceptions import PveApiError
-from proxmox_storage_drs.payback import MoveCost, compute_wipe_duration_seconds
+from proxmox_storage_drs.payback import MoveCost
 from proxmox_storage_drs.pve import PveClient
 from proxmox_storage_drs.reserve import (
     largest_footprint,
@@ -822,7 +823,7 @@ def _poll_move_once(
     # ... - got timeout` even though this move's own three conditions
     # looked satisfied. Never declaring "moved" before this floor elapses
     # closes that race in the one case it can be computed exactly, sharing
-    # `payback.compute_wipe_duration_seconds()`'s formula (AGENTS.md
+    # `durations.compute_wipe_duration_seconds()`'s formula (AGENTS.md
     # section 5) rather than a second copy of it.
     min_wipe_seconds = compute_wipe_duration_seconds(
         size_bytes, source.saferemove_throughput_bytes_per_sec

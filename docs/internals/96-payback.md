@@ -321,11 +321,24 @@ though the plan's aspirational target would have repaired the violation.
   loop means re-invoking `heuristic.py`/`schedule.py` with adjusted weights
   from inside `cli.py`'s own orchestration. That is where the loop belongs
   when it is built, not half-done inside this module now.
-- **Automatically dropping an individually-rejected move** and re-solving
-  without it. The tool reports the move instead
-  (`MoveCost.exceeds_max_duration`, `PaybackResult.rejected_moves`). That is
-  the same "report, never force" choice that `schedule.py`'s deadlock
-  reporting already makes for an unschedulable move.
+
+## The duration limit acts before the solve
+
+The time of a move depends on the disk size and on the source storage. It does
+not depend on the target. The tool therefore knows before the solve which disks
+exceed `migration.max_single_move_duration`. `topology.pin_overlong_disks()`
+pins these disks. The solver then plans around them.
+
+An earlier version checked the limit only on the finished plan. `apply` removed
+the refused move and ran the other moves. Some of those moves used the space
+that the refused move had to free. On a real cluster, a 5.37 TiB disk needed
+6.0 h against a limit of 3 h. The plan put its storage at 5.11 TiB. The storage
+stayed at 10.48 TiB of 20 TiB, and other disks still moved to it. With the pin,
+the plan drains the same storage to 6.55 TiB.
+
+`MoveCost.exceeds_max_duration` and `PaybackResult.rejected_moves` stay as a
+second check on the finished plan. `durations.compute_move_durations_seconds()`
+supplies the time for both checks.
 
 ## Wired into `plan` and `apply` alike, via `_plan_group()`
 
