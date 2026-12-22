@@ -1,3 +1,22 @@
+pve-storage-drs (0.1.25) trixie; urgency=medium
+
+  * Do not plan around a move that takes longer than
+    migration.max_single_move_duration. Before, the tool checked the limit
+    on the finished plan only. apply then left out the refused move and ran
+    the rest, so other disks moved to a storage that the refused disk had
+    to leave first. In one real cluster a storage planned at 5.11 TiB would
+    have stayed at 10.48 TiB of 20 TiB. The tool now pins a disk that is
+    too slow to move before it plans. show-load and explain show the pin
+    and the predicted time.
+  * A VM lock that outlasts execution.locks.wait_timeout now ends the plan
+    of the storage group. Before, on_timeout: skip (the default) left out
+    the locked move and ran the later moves, which could fill the storage
+    that the locked disk had to leave. The next run plans again from the
+    current state. skip is still not a failure, and abort still exits with
+    code 1. Other storage groups still run.
+
+ -- Bernd Zeimetz <bzed@debian.org>  Tue, 22 Dec 2026 12:20:21 +0100
+
 pve-storage-drs (0.1.24) trixie; urgency=medium
 
   * UPGRADE NOTE: new option solver.fallback, default "none". When CBC
